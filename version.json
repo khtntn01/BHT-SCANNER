@@ -1,0 +1,6 @@
+{
+  "versionCode": 5,
+  "versionName": "1.2.2",
+  "notes": "Nâng cấp chất lượng ảnh scan sắc nét (khử bóng, cân sáng cục bộ, làm nét Unsharp Mask, chụp tối ưu chất lượng), tự nhận diện 4 góc cạnh tài liệu và đồng bộ cập nhật GitHub.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.2.apk"
+}

@@ -1,0 +1,242 @@
+package com.bht.scanner
+
+import com.bht.scanner.util.ImageProcessor
+import com.bht.scanner.util.ImageProcessor.NormPt
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.hypot
+
+class DocumentDetectionTest {
+
+    private fun rgb(r: Int, g: Int, b: Int): Int =
+        (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
+
+    private fun pointInQuad(px: Float, py: Float, quad: List<NormPt>): Boolean {
+        for (i in 0 until 4) {
+            val a = quad[i]
+            val b = quad[(i + 1) % 4]
+            val cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x)
+            if (cross < 0f) return false
+        }
+        return true
+    }
+
+    private fun assertQuadMatches(
+        expected: List<NormPt>,
+        actual: List<NormPt>,
+        maxErr: Float = 0.055f,
+        caseName: String
+    ) {
+        expected.forEachIndexed { i, exp ->
+            val act = actual[i]
+            val d = hypot(exp.x - act.x, exp.y - act.y)
+            assertTrue(
+                "$caseName corner $i expected=(${exp.x},${exp.y}) actual=(${act.x},${act.y}) dist=$d",
+                d <= maxErr
+            )
+        }
+    }
+
+    @Test
+    fun detectsTiltedWhitePaperOnWoodenDeskWithGlareCornerSpot() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        val expected = listOf(
+            NormPt(0.18f, 0.14f),
+            NormPt(0.86f, 0.19f),
+            NormPt(0.80f, 0.87f),
+            NormPt(0.12f, 0.82f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                // Wood grain desk
+                val wood = 95 + ((y * 3 + x) % 18)
+                var color = rgb(wood + 25, wood, wood - 25)
+
+                // Bright glare spot in top-left corner of desk (should be ignored!)
+                if (nx < 0.09f && ny < 0.09f) {
+                    color = rgb(245, 245, 245)
+                }
+
+                // White paper with dark text lines inside
+                if (pointInQuad(nx, ny, expected)) {
+                    val isText = (y % 18 in 4..7) && nx in 0.25f..0.75f
+                    color = if (isText) rgb(35, 35, 35) else rgb(246, 246, 242)
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true, got ${result.sourceLabel}", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.055f, caseName = "TiltedWhiteOnWood")
+    }
+
+    @Test
+    fun detectsColoredIdCardOnLightDesk() {
+        val w = 300
+        val h = 220
+        val pixels = IntArray(w * h)
+        val expected = listOf(
+            NormPt(0.16f, 0.22f),
+            NormPt(0.84f, 0.20f),
+            NormPt(0.85f, 0.78f),
+            NormPt(0.15f, 0.80f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                // Light beige/white table
+                var color = rgb(232, 228, 220)
+                if (pointInQuad(nx, ny, expected)) {
+                    // Rounded CCCD-like teal/blue card
+                    color = rgb(140, 195, 210)
+                    if (nx in 0.22f..0.38f && ny in 0.35f..0.68f) {
+                        color = rgb(40, 85, 130) // ID photo block
+                    }
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true for ID card", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.055f, caseName = "IdCardOnLightDesk")
+    }
+
+    @Test
+    fun detectsWhitePaperWithShadowEdgeOnWhiteDesk() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        val expected = listOf(
+            NormPt(0.14f, 0.12f),
+            NormPt(0.86f, 0.12f),
+            NormPt(0.86f, 0.88f),
+            NormPt(0.14f, 0.88f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                // Almost identical white desk & white paper, only a 4px soft shadow border around paper
+                var color = rgb(236, 236, 234)
+                val nearEdge = (abs(nx - 0.14f) < 0.015f || abs(nx - 0.86f) < 0.015f) && ny in 0.12f..0.88f ||
+                    (abs(ny - 0.12f) < 0.015f || abs(ny - 0.88f) < 0.015f) && nx in 0.14f..0.86f
+                if (nearEdge) {
+                    color = rgb(165, 165, 162)
+                } else if (pointInQuad(nx, ny, expected)) {
+                    val isText = (y % 20 in 5..8) && nx in 0.24f..0.76f
+                    color = if (isText) rgb(40, 40, 40) else rgb(248, 248, 248)
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true for white-on-white paper", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.06f, caseName = "WhiteOnWhiteShadow")
+    }
+
+    @Test
+    fun detectsHeavilyRotatedDocumentUnderUnevenLighting() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        // Rotated ~22 deg clockwise quad
+        val expected = listOf(
+            NormPt(0.32f, 0.14f),
+            NormPt(0.86f, 0.30f),
+            NormPt(0.68f, 0.88f),
+            NormPt(0.14f, 0.72f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                // Uneven warm desk lighting (left bright, right dark)
+                val shade = (130 - nx * 65).toInt()
+                var color = rgb(shade + 20, shade, shade - 25)
+                if (pointInQuad(nx, ny, expected)) {
+                    val paperShade = (242 - nx * 28).toInt()
+                    val isText = (y % 14 in 3..5) && nx in 0.32f..0.70f && ny in 0.28f..0.76f
+                    color = if (isText) rgb(30, 30, 30) else rgb(paperShade, paperShade, paperShade - 4)
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true for rotated uneven-light page", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.055f, caseName = "RotatedUnevenLight")
+    }
+
+    @Test
+    fun scanFilterWhitensShadowedPaperWhileKeepingSharpDarkInk() {
+        val w = 120
+        val h = 120
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Left side bright paper (225), right side heavy hand shadow (125)
+                val paperBg = if (x < w / 2) 225 else 125
+                val isInk = (x in 25..35 || x in 85..95) && (y in 40..80)
+                val c = if (isInk) 42 else paperBg
+                pixels[y * w + x] = rgb(c, c - 4, c - 8)
+            }
+        }
+
+        ImageProcessor.enhanceDocumentScanPixels(
+            pixels = pixels,
+            w = w,
+            h = h,
+            saturation = 1.24f,
+            sharpenAmount = 0.85f,
+            whiteSnap = 0.83f,
+            inkBoost = 1.32f
+        )
+
+        // Shadowed right-side paper pixel should become clean bright white (> 235)
+        val shadowedPaperPixel = pixels[60 * w + 105]
+        val pr = (shadowedPaperPixel shr 16) and 0xFF
+        val pg = (shadowedPaperPixel shr 8) and 0xFF
+        val pb = shadowedPaperPixel and 0xFF
+        assertTrue("Expected shadowed paper whitened, got ($pr,$pg,$pb)", pr > 235 && pg > 235 && pb > 235)
+
+        // Ink on right side should remain distinctly dark (< 115)
+        val inkPixel = pixels[60 * w + 90]
+        val ir = (inkPixel shr 16) and 0xFF
+        assertTrue("Expected dark ink preserved on shadowed side, got $ir", ir < 115)
+    }
+
+    @Test
+    fun adaptiveBwKeepsTextCrispUnderHeavyShadow() {
+        val w = 120
+        val h = 120
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val bg = if (x < w / 2) 230 else 110
+                val isText = (x in 86..90) && (y in 35..85)
+                val v = if (isText) 45 else bg
+                pixels[y * w + x] = rgb(v, v, v)
+            }
+        }
+
+        ImageProcessor.applyAdaptiveBwPixels(pixels, w, h)
+
+        val bgRight = pixels[60 * w + 105] and 0xFF
+        val textRight = pixels[60 * w + 88] and 0xFF
+        assertTrue("Expected shadowed background pure white, got $bgRight", bgRight >= 245)
+        assertTrue("Expected shadowed text crisp black, got $textRight", textRight <= 25)
+    }
+}

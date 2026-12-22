@@ -1,0 +1,55 @@
+name: Build & Release BHT SCANNER APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Prepare versioned APK
+        run: |
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/debug/app-debug.apk "BHT-SCANNER-v${VERSION_NAME}.apk"
+          echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: BHT SCANNER v${{ env.VERSION_NAME }}
+          body: |
+            ### BHT SCANNER v${{ env.VERSION_NAME }}
+            - Tự nhận diện 4 góc cạnh tài liệu (Connected-Component + Convex Hull + Sobel + RANSAC) & tự cân thẳng (deskew).
+            - Xác nhận & chỉnh sửa từng trang (kính lúp phóng đại góc 2.5x) trước khi xuất file.
+            - Chế độ lọc ảnh sắc nét (khử bóng đổ & cân sáng cục bộ + Unsharp Mask + Bradley-Roth B&W).
+            - Ghép CCCD 2 mặt lên A4, OCR, Chữ ký số, Quét QR, Menu Lịch sử, Mời cafe VietQR & cập nhật từ GitHub.
+            - Hỗ trợ tự nhập API Key (Gemini / OpenAI) giữ nguyên 100% nội dung bản gốc.
+          files: |
+            BHT-SCANNER-v${{ env.VERSION_NAME }}.apk
+            version.json

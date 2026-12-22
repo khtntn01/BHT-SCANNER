@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Scanner corner brackets -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M28,40 L28,31 C28,29.3 29.3,28 31,28 L40,28"
+        android:strokeColor="#64FFDA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,28 L77,28 C78.7,28 80,29.3 80,31 L80,40"
+        android:strokeColor="#64FFDA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M80,68 L80,77 C80,78.7 78.7,80 77,80 L68,80"
+        android:strokeColor="#64FFDA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40,80 L31,80 C29.3,80 28,78.7 28,77 L28,68"
+        android:strokeColor="#64FFDA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+
+    <!-- Document sheet inside scanner frame -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,35 L63,35 L71,43 L71,71 C71,72.1 70.1,73 69,73 L37,73 C35.9,73 35,72.1 35,71 L35,37 C35,35.9 35.9,35 37,35 Z" />
+    <path
+        android:fillColor="#B2DFDB"
+        android:pathData="M63,35 L71,43 L63,43 Z" />
+
+    <!-- Stylized text lines on document -->
+    <path
+        android:fillColor="#00695C"
+        android:pathData="M41,49 L58,49 L58,52 L41,52 Z" />
+    <path
+        android:fillColor="#26A69A"
+        android:pathData="M41,56 L65,56 L65,59 L41,59 Z" />
+    <path
+        android:fillColor="#80CBC4"
+        android:pathData="M41,63 L56,63 L56,66 L41,66 Z" />
+
+    <!-- Scan beam highlight -->
+    <path
+        android:fillColor="#FFCA28"
+        android:pathData="M26,53 L82,53 L82,55.5 L26,55.5 Z" />
+</vector>
