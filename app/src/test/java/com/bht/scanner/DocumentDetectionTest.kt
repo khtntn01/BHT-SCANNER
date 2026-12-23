@@ -1,5 +1,6 @@
 package com.bht.scanner
 
+import com.bht.scanner.util.AiScanAssistant
 import com.bht.scanner.util.ImageProcessor
 import com.bht.scanner.util.ImageProcessor.NormPt
 import org.junit.Assert.assertTrue
@@ -238,5 +239,115 @@ class DocumentDetectionTest {
         val textRight = pixels[60 * w + 88] and 0xFF
         assertTrue("Expected shadowed background pure white, got $bgRight", bgRight >= 245)
         assertTrue("Expected shadowed text crisp black, got $textRight", textRight <= 25)
+    }
+
+    @Test
+    fun detectsWhitePaperWithBoldTableLinesInsideAndTouchingBottomMargin() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        // Paper touches near bottom & has subtle border on white-ish table
+        val expected = listOf(
+            NormPt(0.10f, 0.09f),
+            NormPt(0.90f, 0.09f),
+            NormPt(0.90f, 0.96f),
+            NormPt(0.10f, 0.96f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                // Light cream desk (only slight contrast from white paper + thin edge shadow)
+                var color = rgb(210, 206, 198)
+                val nearEdge = (abs(nx - 0.10f) < 0.015f || abs(nx - 0.90f) < 0.015f) && ny in 0.09f..0.96f ||
+                    (abs(ny - 0.09f) < 0.015f || abs(ny - 0.96f) < 0.015f) && nx in 0.10f..0.90f
+                if (nearEdge) {
+                    color = rgb(140, 138, 135)
+                } else if (pointInQuad(nx, ny, expected)) {
+                    // Bold black table grid inside paper (must NOT fool edge detector!)
+                    val isTableBorder = (abs(ny - 0.25f) < 0.01f || abs(ny - 0.78f) < 0.01f ||
+                        abs(nx - 0.22f) < 0.01f || abs(nx - 0.78f) < 0.01f) &&
+                        nx in 0.22f..0.78f && ny in 0.25f..0.78f
+                    color = if (isTableBorder) rgb(20, 20, 20) else rgb(248, 248, 248)
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true with inner black table", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.06f, caseName = "BoldInnerTable")
+    }
+
+    @Test
+    fun detectsPaperSplitByHugeDarkBannerInMiddle() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        val expected = listOf(
+            NormPt(0.14f, 0.11f),
+            NormPt(0.86f, 0.11f),
+            NormPt(0.86f, 0.89f),
+            NormPt(0.14f, 0.89f)
+        )
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val nx = x.toFloat() / w
+                val ny = y.toFloat() / h
+                var color = rgb(90, 70, 55) // Dark desk
+                if (pointInQuad(nx, ny, expected)) {
+                    // Huge dark chart/banner inside the paper spanning 75% across middle
+                    val isDarkChart = nx in 0.20f..0.80f && ny in 0.40f..0.58f
+                    color = if (isDarkChart) rgb(32, 36, 40) else rgb(247, 247, 245)
+                }
+                pixels[y * w + x] = color
+            }
+        }
+
+        val result = ImageProcessor.detectQuadFromArgbPixels(pixels, w, h)
+        assertTrue("Expected detected=true despite dark middle banner", result.detected)
+        assertQuadMatches(expected, result.corners, maxErr = 0.055f, caseName = "DarkBannerInside")
+    }
+
+    @Test
+    fun dynamicAiRankingPrefersLatestStrongestFutureModels() {
+        val geminiCandidates = listOf(
+            "gemini-2.0-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-3.0-flash",
+            "gemini-3.5-pro-preview"
+        )
+        val rankedGemini = geminiCandidates.sortedByDescending { AiScanAssistant.scoreGeminiModelId(it) }
+        assertTrue(
+            "Expected future gemini-3.5-pro-preview first, got $rankedGemini",
+            rankedGemini.first() == "gemini-3.5-pro-preview"
+        )
+        assertTrue(
+            "Expected gemini-2.5-pro > gemini-2.5-flash",
+            rankedGemini.indexOf("gemini-2.5-pro") < rankedGemini.indexOf("gemini-2.5-flash")
+        )
+
+        val openAiCandidates = listOf(
+            "gpt-4o-mini",
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-5-mini",
+            "gpt-5.2",
+            "gpt-6-pro"
+        )
+        val rankedOpenAi = openAiCandidates.sortedByDescending { AiScanAssistant.scoreOpenAiModelId(it) }
+        assertTrue(
+            "Expected future gpt-6-pro first, got $rankedOpenAi",
+            rankedOpenAi.first() == "gpt-6-pro"
+        )
+        assertTrue(
+            "Expected gpt-5.2 > gpt-4.1 > gpt-4o > gpt-4o-mini",
+            rankedOpenAi.indexOf("gpt-5.2") < rankedOpenAi.indexOf("gpt-4.1") &&
+                rankedOpenAi.indexOf("gpt-4.1") < rankedOpenAi.indexOf("gpt-4o") &&
+                rankedOpenAi.indexOf("gpt-4o") < rankedOpenAi.indexOf("gpt-4o-mini")
+        )
     }
 }

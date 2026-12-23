@@ -140,9 +140,12 @@ fun ToolsScreen(
             else
                 "Nhập API Key để quét AI chất lượng cao",
             subtitle = if (settings.hasValidAiKey)
-                "Đã cấu hình API Key riêng. Chỉ nhận diện khung & OCR nguyên văn, giữ nguyên 100% bản gốc."
+                if (settings.useLatestStrongestAi)
+                    "Đang bật tự chọn model mới & mạnh nhất • Bảo toàn 100% nội dung bản gốc."
+                else
+                    "Model: ${settings.aiModel} • Chỉ nhận diện khung & OCR nguyên văn, giữ nguyên 100% bản gốc."
             else
-                "Tự nhập API Key (Google Gemini / OpenAI) của bạn để tự căn khung & OCR chính xác hơn. Không sửa đổi nội dung gốc.",
+                "Tự nhập API Key (Gemini / OpenAI) — mặc định tự chọn model mới & mạnh nhất hiện nay và trong tương lai.",
             containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
             onClick = { showAiKeyDialog = true }
         )
@@ -303,7 +306,8 @@ fun AiApiKeyDialog(
     val scope = rememberCoroutineScope()
     var provider by remember { mutableStateOf(settings.aiProvider) }
     var apiKey by remember { mutableStateOf(settings.aiApiKey) }
-    var model by remember { mutableStateOf(settings.aiModel.ifBlank { settings.aiProvider.defaultModel }) }
+    var model by remember { mutableStateOf(settings.aiModel.ifBlank { AiProvider.AUTO_MODEL }) }
+    var useLatestStrongest by remember { mutableStateOf(settings.useLatestStrongestAi) }
     var aiEnabled by remember { mutableStateOf(settings.aiEnabled) }
     var autoDetect by remember { mutableStateOf(settings.autoDetectAndDeskew) }
     var showKey by remember { mutableStateOf(false) }
@@ -399,13 +403,37 @@ fun AiApiKeyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                OutlinedTextField(
-                    value = model,
-                    onValueChange = { model = it },
-                    label = { Text("Tên model (tùy chọn)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Tự động chọn model mới & mạnh nhất", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text(
+                            "Tự dò các model mới nhất (kể cả model ra mắt trong tương lai) để đạt chất lượng scan tốt nhất",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = useLatestStrongest,
+                        onCheckedChange = {
+                            useLatestStrongest = it
+                            if (it) model = AiProvider.AUTO_MODEL
+                        }
+                    )
+                }
+
+                if (!useLatestStrongest) {
+                    OutlinedTextField(
+                        value = if (model == AiProvider.AUTO_MODEL) "" else model,
+                        onValueChange = { model = it },
+                        label = { Text("Tên model thủ công") },
+                        placeholder = { Text(provider.fallbackStrongestModels.first()) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -431,7 +459,12 @@ fun AiApiKeyDialog(
                             scope.launch {
                                 isTesting = true
                                 testStatus = null
-                                val res = AiScanAssistant.testConnection(provider, apiKey, model)
+                                val res = AiScanAssistant.testConnection(
+                                    provider = provider,
+                                    apiKey = apiKey,
+                                    model = model,
+                                    autoSelectStrongest = useLatestStrongest
+                                )
                                 isTesting = false
                                 testStatus = res.fold(
                                     onSuccess = { true to it },
@@ -477,7 +510,8 @@ fun AiApiKeyDialog(
                         settings.copy(
                             aiProvider = provider,
                             aiApiKey = trimmed,
-                            aiModel = model.trim().ifBlank { provider.defaultModel },
+                            aiModel = if (useLatestStrongest) AiProvider.AUTO_MODEL else model.trim().ifBlank { AiProvider.AUTO_MODEL },
+                            useLatestStrongestAi = useLatestStrongest,
                             aiEnabled = aiEnabled && trimmed.length >= 10,
                             autoDetectAndDeskew = autoDetect
                         )

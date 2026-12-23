@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.2",
-  "notes": "Nâng cấp chất lượng ảnh scan sắc nét (khử bóng, cân sáng cục bộ, làm nét Unsharp Mask, chụp tối ưu chất lượng), tự nhận diện 4 góc cạnh tài liệu và đồng bộ cập nhật GitHub.",
-  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.2.apk"
+  "versionCode": 6,
+  "versionName": "1.2.3",
+  "notes": "Cải thiện độ chính xác nhận diện trang giấy (PaperWhiteness + fillInteriorHoles + rà biên ngoài vào trong); chỉ nhận diện sau khi chụp xong hết các trang; mặc định tự động chọn các model AI mới & mạnh nhất hiện tại và tương lai.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.3.apk"
 }

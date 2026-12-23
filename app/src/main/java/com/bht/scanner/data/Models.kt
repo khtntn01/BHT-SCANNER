@@ -106,17 +106,23 @@ data class PdfExportOptions(
     val watermarkAlpha: Float = 0.2f
 )
 
-enum class AiProvider(val label: String, val defaultModel: String, val hint: String) {
+enum class AiProvider(val label: String, val fallbackStrongestModels: List<String>, val hint: String) {
     GEMINI(
         label = "Google Gemini",
-        defaultModel = "gemini-2.5-flash",
+        fallbackStrongestModels = listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash"),
         hint = "Lấy API key tại aistudio.google.com"
     ),
     OPENAI(
         label = "OpenAI",
-        defaultModel = "gpt-4o-mini",
+        fallbackStrongestModels = listOf("gpt-4.1", "gpt-4o", "o3"),
         hint = "Lấy API key tại platform.openai.com"
-    )
+    );
+
+    val defaultModel: String get() = AUTO_MODEL
+
+    companion object {
+        const val AUTO_MODEL = "auto"
+    }
 }
 
 data class ExportHistoryItem(
@@ -142,7 +148,8 @@ data class AppSettings(
     val aiEnabled: Boolean = false,
     val aiProvider: AiProvider = AiProvider.GEMINI,
     val aiApiKey: String = "",
-    val aiModel: String = AiProvider.GEMINI.defaultModel,
+    val aiModel: String = AiProvider.AUTO_MODEL,
+    val useLatestStrongestAi: Boolean = true,
     val updateCheckUrl: String = DEFAULT_GITHUB_RELEASES_API
 ) {
     val hasValidAiKey: Boolean get() = aiEnabled && aiApiKey.trim().length >= 10

@@ -512,10 +512,10 @@ fun BuyMeCoffeeScreen(
             title = { Text("Có gì mới trong v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "• Nâng cấp thuật toán tự nhận diện 4 góc cạnh tài liệu (Connected-Component + Sobel + RANSAC), nhận diện khung trực tiếp trên CameraX và thêm kính lúp phóng đại góc khi chỉnh tay.\n" +
-                        "• Thêm menu Lịch sử lưu toàn bộ file đã scan, tải PDF/JPG và chia sẻ theo thời gian.\n" +
-                        "• Kết nối trực tiếp GitHub Releases (khtntn01/BHT-SCANNER) để kiểm tra & tải file APK cập nhật.\n" +
-                        "• Tự nhập API Key (Google Gemini / OpenAI) trong menu Công cụ — giữ nguyên 100% nội dung gốc."
+                    "• Nâng cấp thuật toán nhận diện trang giấy (PaperWhiteness + lấp lỗ chữ + rà viền ngoài vào trong), chỉ nhận diện sau khi chụp xong hết toàn bộ ảnh.\n" +
+                        "• Tự động truy vấn danh sách model AI mới nhất và mặc định chọn model mạnh nhất (Gemini / OpenAI) kể cả thế hệ tương lai.\n" +
+                        "• Cân sáng cục bộ, khử bóng đổ & làm sắc nét Unsharp Mask chuẩn CS Scanner.\n" +
+                        "• Menu Lịch sử quét/xuất file & cập nhật trực tiếp từ GitHub Releases."
                 )
             },
             confirmButton = {

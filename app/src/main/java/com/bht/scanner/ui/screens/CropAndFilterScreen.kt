@@ -176,11 +176,15 @@ fun CropAndFilterScreen(
 
             // If user configured their own AI API key, refine quad coordinates (read-only!)
             if (settings.hasValidAiKey) {
-                statusBanner = "Đang nhờ AI (${settings.aiProvider.label}) tinh chỉnh góc khung..."
+                statusBanner = if (settings.useLatestStrongestAi)
+                    "Đang chọn model AI mới & mạnh nhất (${settings.aiProvider.label}) để căn góc..."
+                else
+                    "Đang nhờ AI (${settings.aiProvider.label}) tinh chỉnh góc khung..."
                 val aiRes = AiScanAssistant.detectDocumentQuadWithAi(
                     provider = settings.aiProvider,
                     apiKey = settings.aiApiKey,
                     model = settings.aiModel,
+                    autoSelectStrongest = settings.useLatestStrongestAi,
                     bitmap = loaded
                 )
                 aiRes.onSuccess { quad ->
@@ -196,7 +200,7 @@ fun CropAndFilterScreen(
                     detectedDeskewDeg = quad.deskewAngleDeg
                     autoDetectedQuad = true
                     userEditedQuad = false
-                    statusBanner = "AI đã căn khung chuẩn • Giữ nguyên 100% nội dung gốc" +
+                    statusBanner = quad.note +
                         if (abs(quad.deskewAngleDeg) >= 0.8f)
                             String.format(" (nghiêng %.1f°)", quad.deskewAngleDeg)
                         else ""
@@ -416,7 +420,11 @@ fun CropAndFilterScreen(
                                 scope.launch {
                                     isProcessing = true
                                     val res = AiScanAssistant.detectDocumentQuadWithAi(
-                                        settings.aiProvider, settings.aiApiKey, settings.aiModel, bmp
+                                        settings.aiProvider,
+                                        settings.aiApiKey,
+                                        settings.aiModel,
+                                        settings.useLatestStrongestAi,
+                                        bmp
                                     )
                                     res.onSuccess { quad ->
                                         if (quad.rotationDeg != 0) {
@@ -426,6 +434,8 @@ fun CropAndFilterScreen(
                                         }
                                         quad.corners.forEachIndexed { i, p -> corners[i] = p }
                                         detectedDeskewDeg = quad.deskewAngleDeg
+                                        autoDetectedQuad = true
+                                        userEditedQuad = false
                                         statusBanner = quad.note
                                     }.onFailure { err ->
                                         Toast.makeText(context, "AI lỗi: ${err.message}", Toast.LENGTH_SHORT).show()

@@ -376,11 +376,15 @@ fun DocumentDetailScreen(
                             isBusy = true
                             val text = if (settings.hasValidAiKey) {
                                 val bmp = withContext(Dispatchers.IO) {
-                                    ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 1800)
+                                    ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2800)
                                 }
                                 val aiText = if (bmp != null) {
                                     val res = AiScanAssistant.extractExactOcrWithAi(
-                                        settings.aiProvider, settings.aiApiKey, settings.aiModel, bmp
+                                        settings.aiProvider,
+                                        settings.aiApiKey,
+                                        settings.aiModel,
+                                        settings.useLatestStrongestAi,
+                                        bmp
                                     )
                                     bmp.recycle()
                                     res.getOrNull()

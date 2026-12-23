@@ -82,7 +82,8 @@ class ScannerRepository(private val context: Context) {
             aiEnabled = prefs.getBoolean("ai_enabled", false),
             aiProvider = provider,
             aiApiKey = prefs.getString("ai_api_key", "") ?: "",
-            aiModel = prefs.getString("ai_model", provider.defaultModel) ?: provider.defaultModel,
+            aiModel = prefs.getString("ai_model", AiProvider.AUTO_MODEL) ?: AiProvider.AUTO_MODEL,
+            useLatestStrongestAi = prefs.getBoolean("use_latest_strongest_ai", true),
             updateCheckUrl = prefs.getString("update_check_url", "")
                 ?.ifBlank { AppSettings.DEFAULT_GITHUB_RELEASES_API }
                 ?: AppSettings.DEFAULT_GITHUB_RELEASES_API
@@ -101,7 +102,8 @@ class ScannerRepository(private val context: Context) {
             .putBoolean("ai_enabled", newSettings.aiEnabled)
             .putString("ai_provider", newSettings.aiProvider.name)
             .putString("ai_api_key", newSettings.aiApiKey.trim())
-            .putString("ai_model", newSettings.aiModel.trim().ifBlank { newSettings.aiProvider.defaultModel })
+            .putString("ai_model", newSettings.aiModel.trim().ifBlank { AiProvider.AUTO_MODEL })
+            .putBoolean("use_latest_strongest_ai", newSettings.useLatestStrongestAi)
             .putString("update_check_url", newSettings.updateCheckUrl.trim())
             .apply()
         _settings.value = newSettings

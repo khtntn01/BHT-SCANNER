@@ -2,7 +2,6 @@ package com.bht.scanner.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.PointF
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.Toast
@@ -11,7 +10,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -74,7 +72,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -93,8 +90,13 @@ import com.bht.scanner.util.ImageProcessor
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Clean, high-quality CameraX capture screen.
+ * Does NOT perform document boundary detection while capturing; once the user finishes
+ * capturing all pages and taps Done ("Xong"), page boundary detection runs across
+ * the full captured photos cleanly.
+ */
 @Composable
 fun CameraScannerScreen(
     initialMode: ScanMode = ScanMode.DOCUMENT,
@@ -131,20 +133,12 @@ fun CameraScannerScreen(
     var isCapturing by remember { mutableStateOf(false) }
     val capturedPaths = remember { mutableStateListOf<String>() }
 
-    // Live document boundary overlay
-    var liveQuad by remember { mutableStateOf<List<PointF>?>(null) }
-    val lastAnalyzeMs = remember { AtomicLong(0L) }
-
     var camera by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
-        onDispose {
-            captureExecutor.shutdown()
-            analysisExecutor.shutdown()
-        }
+        onDispose { captureExecutor.shutdown() }
     }
 
     LaunchedEffect(flashOn, camera) {
@@ -199,35 +193,6 @@ fun CameraScannerScreen(
                                 .build()
                             imageCapture = capture
 
-                            val analysis = ImageAnalysis.Builder()
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                            analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                                val now = System.currentTimeMillis()
-                                if (now - lastAnalyzeMs.get() >= 300L) {
-                                    lastAnalyzeMs.set(now)
-                                    runCatching {
-                                        val rawBmp = imageProxy.toBitmap()
-                                        val rot = imageProxy.imageInfo.rotationDegrees.toFloat()
-                                        val upright = if (rot != 0f) {
-                                            ImageProcessor.rotateBitmap(rawBmp, rot).also {
-                                                if (it !== rawBmp) rawBmp.recycle()
-                                            }
-                                        } else rawBmp
-                                        val res = ImageProcessor.detectDocumentCorners(
-                                            source = upright,
-                                            targetMax = 180,
-                                            computeDeskew = false
-                                        )
-                                        upright.recycle()
-                                        ContextCompat.getMainExecutor(ctx).execute {
-                                            liveQuad = if (res.detected) res.corners else null
-                                        }
-                                    }
-                                }
-                                imageProxy.close()
-                            }
-
                             runCatching {
                                 provider.unbindAll()
                                 val vp = previewView.viewPort
@@ -235,7 +200,6 @@ fun CameraScannerScreen(
                                     val group = UseCaseGroup.Builder()
                                         .addUseCase(preview)
                                         .addUseCase(capture)
-                                        .addUseCase(analysis)
                                         .setViewPort(vp)
                                         .build()
                                     provider.bindToLifecycle(
@@ -248,8 +212,7 @@ fun CameraScannerScreen(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
-                                        capture,
-                                        analysis
+                                        capture
                                     )
                                 }
                             }
@@ -259,36 +222,20 @@ fun CameraScannerScreen(
                 }
             )
 
-            // Overlay guide grid, CCCD frame, and real-time detected document quad
+            // Clean framing guides (no live edge detection while shooting)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
 
                 if (showGrid && currentMode != ScanMode.ID_CARD) {
-                    val gridColor = Color.White.copy(alpha = 0.20f)
+                    val gridColor = Color.White.copy(alpha = 0.22f)
                     drawLine(gridColor, Offset(w / 3f, h * 0.12f), Offset(w / 3f, h * 0.78f), 1.5f)
                     drawLine(gridColor, Offset(2 * w / 3f, h * 0.12f), Offset(2 * w / 3f, h * 0.78f), 1.5f)
                     drawLine(gridColor, Offset(0f, h * 0.34f), Offset(w, h * 0.34f), 1.5f)
                     drawLine(gridColor, Offset(0f, h * 0.56f), Offset(w, h * 0.56f), 1.5f)
                 }
 
-                val quad = liveQuad
-                if (quad != null && quad.size == 4) {
-                    val pts = quad.map { Offset(it.x * w, it.y * h) }
-                    val path = Path().apply {
-                        moveTo(pts[0].x, pts[0].y)
-                        lineTo(pts[1].x, pts[1].y)
-                        lineTo(pts[2].x, pts[2].y)
-                        lineTo(pts[3].x, pts[3].y)
-                        close()
-                    }
-                    drawPath(path, BhtMintAccent.copy(alpha = 0.16f))
-                    drawPath(path, BhtMintAccent, style = Stroke(width = 6f))
-                    pts.forEach { p ->
-                        drawCircle(Color.White, radius = 10f, center = p)
-                        drawCircle(BhtMintAccent, radius = 6f, center = p)
-                    }
-                } else if (currentMode == ScanMode.ID_CARD) {
+                if (currentMode == ScanMode.ID_CARD) {
                     val cardW = w * 0.86f
                     val cardH = cardW / 1.586f
                     val left = (w - cardW) / 2f
@@ -307,15 +254,15 @@ fun CameraScannerScreen(
                         style = Stroke(width = 5f)
                     )
                 } else {
-                    val padX = w * 0.08f
-                    val topY = h * 0.15f
-                    val bottomY = h * 0.75f
+                    val padX = w * 0.06f
+                    val topY = h * 0.14f
+                    val bottomY = h * 0.76f
                     val stroke = Stroke(
                         width = 3.5f,
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
                     )
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = BhtMintAccent.copy(alpha = 0.8f),
                         topLeft = Offset(padX, topY),
                         size = Size(w - padX * 2, bottomY - topY),
                         cornerRadius = CornerRadius(18f, 18f),
@@ -401,12 +348,11 @@ fun CameraScannerScreen(
                     text = when {
                         currentMode == ScanMode.ID_CARD && capturedPaths.isEmpty() -> "Bước 1/2: Chụp MẶT TRƯỚC"
                         currentMode == ScanMode.ID_CARD && capturedPaths.size == 1 -> "Bước 2/2: Chụp MẶT SAU"
-                        capturedPaths.isNotEmpty() -> "Đã chụp ${capturedPaths.size} trang"
-                        liveQuad != null -> "Đã nhận diện khung ✓"
+                        capturedPaths.isNotEmpty() -> "Đã chụp ${capturedPaths.size} trang • Nhấn Xong để nhận diện"
                         else -> currentMode.label
                     },
                     color = BhtMintAccent,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
@@ -451,8 +397,9 @@ fun CameraScannerScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = if (liveQuad != null) "Đã khóa góc tài liệu — nhấn nút chụp!" else currentMode.hint,
-                color = if (liveQuad != null) BhtMintAccent else Color.White.copy(alpha = 0.8f),
+                text = if (capturedPaths.isEmpty()) currentMode.hint
+                else "Chụp tiếp trang khác hoặc nhấn Xong để tự nhận diện khung từng trang",
+                color = Color.White.copy(alpha = 0.85f),
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 20.dp)

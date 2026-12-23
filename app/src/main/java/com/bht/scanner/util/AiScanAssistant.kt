@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.PointF
 import android.util.Base64
 import com.bht.scanner.data.AiProvider
+import com.bht.scanner.data.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -11,12 +12,17 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 
 /**
  * Strictly READ-ONLY AI vision helper using the user's OWN API key.
  * NEVER modifies, regenerates, or alters any original content/pixels of the scanned document.
  * AI is used ONLY to return exact 4-corner bounding coordinates, tilt angle, and verbatim OCR text.
+ *
+ * Supports dynamic live model discovery so the app ALWAYS selects the newest, strongest
+ * available AI model on the user's API key (including future model generations) by default,
+ * with automatic fallback across top ranked models.
  */
 object AiScanAssistant {
 
@@ -24,7 +30,8 @@ object AiScanAssistant {
         val corners: List<PointF>,
         val rotationDeg: Int = 0,
         val deskewAngleDeg: Float = 0f,
-        val note: String = ""
+        val note: String = "",
+        val modelUsed: String = ""
     )
 
     data class UpdateCheckResult(
@@ -34,7 +41,15 @@ object AiScanAssistant {
         val downloadUrl: String = ""
     )
 
-    private fun encodeBitmapBase64(bitmap: Bitmap, maxDim: Int = 1024): String {
+    private data class CachedModels(
+        val rankedModels: List<String>,
+        val fetchedAtMs: Long
+    )
+
+    private val modelCache = ConcurrentHashMap<String, CachedModels>()
+    private const val CACHE_TTL_MS = 6L * 60L * 60L * 1000L // 6 hours
+
+    private fun encodeBitmapBase64(bitmap: Bitmap, maxDim: Int = 1280): String {
         val scale = min(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height).coerceAtMost(1f)
         val scaled = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -45,131 +60,335 @@ object AiScanAssistant {
             )
         } else bitmap
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
         if (scaled !== bitmap) scaled.recycle()
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }
+
+    /**
+     * Dynamically discovers all vision/content models available on the user's key and ranks them
+     * so newest generation + strongest flagship tier (e.g., gemini-3.x-pro / gemini-2.5-pro / gpt-5 / gpt-4.1)
+     * is ALWAYS tried first, with clean fallback to the next strongest models.
+     */
+    suspend fun resolveRankedModels(
+        provider: AiProvider,
+        apiKey: String,
+        configuredModel: String,
+        autoSelectStrongest: Boolean,
+        forceRefresh: Boolean = false
+    ): List<String> = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        val manual = configuredModel.trim()
+        val useAuto = autoSelectStrongest || manual.isBlank() || manual.equals(AiProvider.AUTO_MODEL, ignoreCase = true)
+
+        val cacheKey = "${provider.name}_${key.hashCode()}"
+        val cached = modelCache[cacheKey]
+        val liveRanked = if (!forceRefresh && cached != null && System.currentTimeMillis() - cached.fetchedAtMs < CACHE_TTL_MS) {
+            cached.rankedModels
+        } else {
+            val fetched = runCatching {
+                when (provider) {
+                    AiProvider.GEMINI -> fetchAndRankGeminiModels(key)
+                    AiProvider.OPENAI -> fetchAndRankOpenAiModels(key)
+                }
+            }.getOrDefault(emptyList())
+            if (fetched.isNotEmpty()) {
+                modelCache[cacheKey] = CachedModels(fetched, System.currentTimeMillis())
+                fetched
+            } else {
+                provider.fallbackStrongestModels
+            }
+        }
+
+        if (useAuto) {
+            (liveRanked + provider.fallbackStrongestModels).distinct()
+        } else {
+            (listOf(manual) + liveRanked + provider.fallbackStrongestModels).distinct()
+        }
+    }
+
+    private fun fetchAndRankGeminiModels(apiKey: String): List<String> {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=100")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10000
+            readTimeout = 10000
+        }
+        val status = conn.responseCode
+        val body = if (status in 200..299) conn.inputStream.bufferedReader().readText() else ""
+        conn.disconnect()
+        if (status !in 200..299 || body.isBlank()) return emptyList()
+
+        val arr = JSONObject(body).optJSONArray("models") ?: return emptyList()
+        val scored = ArrayList<Pair<String, Double>>()
+        for (i in 0 until arr.length()) {
+            val m = arr.getJSONObject(i)
+            val rawName = m.optString("name", "")
+            val id = rawName.removePrefix("models/")
+            val methods = m.optJSONArray("supportedGenerationMethods")
+            var supportsGen = false
+            if (methods != null) {
+                for (j in 0 until methods.length()) {
+                    if (methods.optString(j) == "generateContent") {
+                        supportsGen = true
+                        break
+                    }
+                }
+            }
+            if (!supportsGen) continue
+            val score = scoreGeminiModelId(id)
+            if (score > 0.0) scored.add(id to score)
+        }
+        return scored.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun fetchAndRankOpenAiModels(apiKey: String): List<String> {
+        val url = URL("https://api.openai.com/v1/models")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            connectTimeout = 10000
+            readTimeout = 10000
+        }
+        val status = conn.responseCode
+        val body = if (status in 200..299) conn.inputStream.bufferedReader().readText() else ""
+        conn.disconnect()
+        if (status !in 200..299 || body.isBlank()) return emptyList()
+
+        val arr = JSONObject(body).optJSONArray("data") ?: return emptyList()
+        val scored = ArrayList<Pair<String, Double>>()
+        for (i in 0 until arr.length()) {
+            val m = arr.getJSONObject(i)
+            val id = m.optString("id", "")
+            val created = m.optLong("created", 0L)
+            val score = scoreOpenAiModelId(id, created)
+            if (score > 0.0) scored.add(id to score)
+        }
+        return scored.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /**
+     * Future-proof capability & recency scoring for Google Gemini models.
+     * Higher generation (3.5 > 3.0 > 2.5 > 2.0) and stronger tier (ultra > pro > base > flash > lite) win.
+     */
+    internal fun scoreGeminiModelId(modelId: String): Double {
+        val id = modelId.lowercase()
+        if (!id.startsWith("gemini-")) return -1.0
+        val blocked = listOf(
+            "embedding", "aqa", "imagen", "veo", "lyria", "tts", "audio",
+            "robotics", "computer-use", "bisect", "1.0", "pro-vision", "exp-03-25"
+        )
+        if (blocked.any { id.contains(it) }) return -1.0
+
+        val verMatch = Regex("""gemini-(\d+(?:\.\d+)?)""").find(id)
+        val version = verMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 1.5
+        if (version < 2.0) return -1.0 // Skip obsolete 1.x models when modern 2.x/3.x+ exist
+
+        val tierScore = when {
+            id.contains("ultra") -> 420.0
+            id.contains("pro") -> 320.0
+            id.contains("thinking") -> 240.0
+            id.contains("lite") || id.contains("8b") || id.contains("nano") -> 90.0
+            id.contains("flash") -> 200.0
+            else -> 260.0 // Flagship base e.g. gemini-3
+        }
+        val stabilityScore = when {
+            !id.contains("preview") && !id.contains("exp") -> 30.0
+            id.contains("preview") -> 18.0
+            else -> 8.0
+        }
+        // Latest dated tag tiebreaker (e.g. -05-06 or -002)
+        val dateTie = Regex("""-(\d{2})(\d{2})""").find(id)?.let {
+            (it.groupValues[1].toIntOrNull() ?: 0) * 0.1 + (it.groupValues[2].toIntOrNull() ?: 0) * 0.001
+        } ?: 0.0
+
+        return version * 1000.0 + tierScore + stabilityScore + dateTie
+    }
+
+    /**
+     * Future-proof capability & recency scoring for OpenAI vision/multimodal models.
+     * Supports gpt-4o, gpt-4.1, gpt-4.5, o3, o4, gpt-5, gpt-6, etc. automatically.
+     */
+    internal fun scoreOpenAiModelId(modelId: String, createdUnixSec: Long = 0L): Double {
+        val id = modelId.lowercase()
+        val blocked = listOf(
+            "audio", "realtime", "tts", "transcribe", "search", "instruct",
+            "dall-e", "whisper", "embedding", "moderation", "codex", "babbage", "davinci", "3.5"
+        )
+        if (blocked.any { id.contains(it) }) return -1.0
+
+        val baseGen: Double = when {
+            id.startsWith("gpt-") -> {
+                val verMatch = Regex("""gpt-(\d+(?:\.\d+)?)""").find(id)
+                val v = verMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                if (v < 4.0) return -1.0
+                if (id.startsWith("gpt-4o")) 4.08 else v
+            }
+            id.matches(Regex("""^o\d+.*""")) -> {
+                val verMatch = Regex("""^o(\d+)""").find(id)
+                val v = verMatch?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                if (v < 3.0) return -1.0 // o1 lacked general vision reliability in older tiers
+                v + 1.2 // o3 (~4.2), o4 (~5.2), etc.
+            }
+            else -> return -1.0
+        }
+
+        val tierScore = when {
+            id.contains("-pro") -> 350.0
+            id.contains("-nano") -> 60.0
+            id.contains("-mini") -> 140.0
+            else -> 280.0
+        }
+        val cleanAliasBonus = if (!Regex("""-\d{4}-\d{2}-\d{2}""").containsMatchIn(id)) 12.0 else 0.0
+        val recencyBonus = (createdUnixSec / 1_000_000_000.0) * 5.0
+        return baseGen * 1000.0 + tierScore + cleanAliasBonus + recencyBonus
     }
 
     suspend fun testConnection(
         provider: AiProvider,
         apiKey: String,
-        model: String
+        model: String,
+        autoSelectStrongest: Boolean = true
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.length < 10) return@withContext Result.failure(IllegalArgumentException("API Key không hợp lệ."))
-        runCatching {
-            val reply = when (provider) {
-                AiProvider.GEMINI -> callGemini(
-                    apiKey = key,
-                    model = model.ifBlank { provider.defaultModel },
-                    prompt = "Trả lời ngắn gọn: OK",
-                    imageBase64 = null
-                )
-                AiProvider.OPENAI -> callOpenAi(
-                    apiKey = key,
-                    model = model.ifBlank { provider.defaultModel },
-                    prompt = "Reply simply: OK",
-                    imageBase64 = null
-                )
+        val candidates = resolveRankedModels(provider, key, model, autoSelectStrongest, forceRefresh = true)
+        var lastError: Throwable? = null
+        for (candidate in candidates.take(3)) {
+            val res = runCatching {
+                val reply = when (provider) {
+                    AiProvider.GEMINI -> callGemini(key, candidate, "Reply OK", null)
+                    AiProvider.OPENAI -> callOpenAi(key, candidate, "Reply OK", null)
+                }
+                if (reply.isBlank()) error("Phản hồi rỗng.")
+                candidate
             }
-            if (reply.isNotBlank()) "Kết nối thành công tới ${provider.label}!" else "Phản hồi rỗng từ máy chủ."
+            if (res.isSuccess) {
+                val chosen = res.getOrThrow()
+                return@withContext Result.success("Kết nối thành công! Đang chọn model mạnh nhất: $chosen")
+            }
+            lastError = res.exceptionOrNull()
         }
+        Result.failure(lastError ?: IllegalStateException("Không thể kết nối tới ${provider.label}"))
     }
 
     /**
-     * Asks the user's AI model ONLY for the 4 document corner coordinates & rotation/tilt angle.
+     * Asks the strongest available AI model ONLY for the 4 document corner coordinates & rotation/tilt angle.
      * The original image pixels are NEVER generated or edited by AI.
      */
     suspend fun detectDocumentQuadWithAi(
         provider: AiProvider,
         apiKey: String,
         model: String,
+        autoSelectStrongest: Boolean,
         bitmap: Bitmap
     ): Result<AiQuadResponse> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.length < 10) return@withContext Result.failure(IllegalArgumentException("Chưa nhập API Key."))
-        runCatching {
-            val imgB64 = encodeBitmapBase64(bitmap, 1024)
-            val prompt = """
-                You are a document boundary detector.
-                Analyze the photo and return ONLY raw JSON (no markdown, no explanation) with the 4 corners of the document/page/ID card to crop tightly, plus any 90-degree rotation needed to make text upright, and small deskew angle (-15 to 15).
-                Normalized coordinates range from 0.0 to 1.0 (x=left..right, y=top..bottom).
-                Order: top-left, top-right, bottom-right, bottom-left.
-                JSON format:
-                {"corners":[[0.05,0.05],[0.95,0.05],[0.95,0.95],[0.05,0.95]],"rotationDeg":0,"deskewAngle":0.0}
-            """.trimIndent()
+        val imgB64 = encodeBitmapBase64(bitmap, 1280)
+        val prompt = """
+            You are an exact document boundary detector.
+            Analyze this photo and find the exact 4 outer corners of the paper page, receipt, book page, or ID card to crop cleanly.
+            Return ONLY raw JSON (no markdown, no commentary) with:
+            - "corners": 4 points in order [top-left, top-right, bottom-right, bottom-left], normalized floats 0.0 to 1.0 (x=left..right, y=top..bottom).
+            - "rotationDeg": 0, 90, 180, or 270 degrees clockwise needed to make text upright.
+            - "deskewAngle": fine tilt angle (-15.0 to 15.0).
+            Example: {"corners":[[0.08,0.06],[0.92,0.07],[0.91,0.93],[0.09,0.92]],"rotationDeg":0,"deskewAngle":0.0}
+        """.trimIndent()
 
-            val raw = when (provider) {
-                AiProvider.GEMINI -> callGemini(key, model.ifBlank { provider.defaultModel }, prompt, imgB64)
-                AiProvider.OPENAI -> callOpenAi(key, model.ifBlank { provider.defaultModel }, prompt, imgB64)
-            }
-
-            val jsonText = raw
-                .substringAfter("{", "")
-                .let { if (it.isNotEmpty()) "{$it" else raw }
-                .substringBeforeLast("}", "")
-                .let { if (it.isNotEmpty()) "$it}" else raw }
-
-            val obj = JSONObject(jsonText)
-            val arr = obj.getJSONArray("corners")
-            val pts = mutableListOf<PointF>()
-            for (i in 0 until 4) {
-                val pair = arr.getJSONArray(i)
-                val x = pair.getDouble(0).toFloat()
-                val y = pair.getDouble(1).toFloat()
-                // Support both 0..1 and 0..1000 scales safely
-                val nx = (if (x > 1.5f) x / 1000f else x).coerceIn(0f, 1f)
-                val ny = (if (y > 1.5f) y / 1000f else y).coerceIn(0f, 1f)
-                pts.add(PointF(nx, ny))
-            }
-            val rot = obj.optInt("rotationDeg", 0).let {
-                when (it) {
-                    90, -270 -> 90
-                    180, -180 -> 180
-                    270, -90 -> 270
-                    else -> 0
+        val candidates = resolveRankedModels(provider, key, model, autoSelectStrongest)
+        var lastError: Throwable? = null
+        for (candidate in candidates.take(3)) {
+            val res = runCatching {
+                val raw = when (provider) {
+                    AiProvider.GEMINI -> callGemini(key, candidate, prompt, imgB64)
+                    AiProvider.OPENAI -> callOpenAi(key, candidate, prompt, imgB64)
                 }
+                val jsonText = raw
+                    .substringAfter("{", "")
+                    .let { if (it.isNotEmpty()) "{$it" else raw }
+                    .substringBeforeLast("}", "")
+                    .let { if (it.isNotEmpty()) "$it}" else raw }
+
+                val obj = JSONObject(jsonText)
+                val arr = obj.getJSONArray("corners")
+                val pts = mutableListOf<PointF>()
+                for (i in 0 until 4) {
+                    val pair = arr.getJSONArray(i)
+                    val x = pair.getDouble(0).toFloat()
+                    val y = pair.getDouble(1).toFloat()
+                    val nx = (if (x > 1.5f) x / 1000f else x).coerceIn(0f, 1f)
+                    val ny = (if (y > 1.5f) y / 1000f else y).coerceIn(0f, 1f)
+                    pts.add(PointF(nx, ny))
+                }
+                val rot = obj.optInt("rotationDeg", 0).let {
+                    when (it) {
+                        90, -270 -> 90
+                        180, -180 -> 180
+                        270, -90 -> 270
+                        else -> 0
+                    }
+                }
+                val deskew = obj.optDouble("deskewAngle", 0.0).toFloat().coerceIn(-15f, 15f)
+                AiQuadResponse(
+                    corners = pts,
+                    rotationDeg = rot,
+                    deskewAngleDeg = deskew,
+                    note = "AI ($candidate) đã căn khung chuẩn • Giữ nguyên 100% nội dung gốc",
+                    modelUsed = candidate
+                )
             }
-            val deskew = obj.optDouble("deskewAngle", 0.0).toFloat().coerceIn(-15f, 15f)
-            AiQuadResponse(pts, rot, deskew, "AI đã nhận diện khung (giữ nguyên 100% nội dung gốc)")
+            if (res.isSuccess) return@withContext res
+            lastError = res.exceptionOrNull()
         }
+        Result.failure(lastError ?: IllegalStateException("AI không phản hồi."))
     }
 
     /**
-     * Verbatim read-only OCR using the user's AI API key.
+     * Verbatim read-only OCR using the strongest available AI model on the user's API key.
      * Explicitly forbids paraphrasing, altering, correcting, or fabricating any text.
      */
     suspend fun extractExactOcrWithAi(
         provider: AiProvider,
         apiKey: String,
         model: String,
+        autoSelectStrongest: Boolean,
         bitmap: Bitmap
     ): Result<String> = withContext(Dispatchers.IO) {
         val key = apiKey.trim()
         if (key.length < 10) return@withContext Result.failure(IllegalArgumentException("Chưa nhập API Key."))
-        runCatching {
-            val imgB64 = encodeBitmapBase64(bitmap, 1600)
-            val prompt = """
-                Hãy trích xuất NGUYÊN VĂN 100% tất cả chữ viết/số xuất hiện trong ảnh tài liệu này (giữ đúng dấu tiếng Việt, xuống dòng, bảng biểu đơn giản).
-                QUY TẮC BẮT BUỘC:
-                - TUYỆT ĐỐI KHÔNG chỉnh sửa nội dung bản gốc.
-                - KHÔNG tóm tắt, KHÔNG viết lại, KHÔNG sửa chính tả, KHÔNG tự bịa thêm chữ.
-                - Chỉ trả về đúng phần văn bản trích xuất được.
-            """.trimIndent()
+        val imgB64 = encodeBitmapBase64(bitmap, 1800)
+        val prompt = """
+            Hãy trích xuất NGUYÊN VĂN 100% tất cả chữ viết và con số xuất hiện trong ảnh tài liệu này (giữ đúng dấu tiếng Việt, xuống dòng, bố cục).
+            QUY TẮC BẮT BUỘC:
+            - TUYỆT ĐỐI KHÔNG chỉnh sửa nội dung bản gốc.
+            - KHÔNG tóm tắt, KHÔNG viết lại, KHÔNG tự ý sửa chính tả, KHÔNG bịa thêm chữ.
+            - Chỉ trả về đúng phần văn bản trích xuất được.
+        """.trimIndent()
 
-            when (provider) {
-                AiProvider.GEMINI -> callGemini(key, model.ifBlank { provider.defaultModel }, prompt, imgB64)
-                AiProvider.OPENAI -> callOpenAi(key, model.ifBlank { provider.defaultModel }, prompt, imgB64)
-            }.trim()
+        val candidates = resolveRankedModels(provider, key, model, autoSelectStrongest)
+        var lastError: Throwable? = null
+        for (candidate in candidates.take(3)) {
+            val res = runCatching {
+                when (provider) {
+                    AiProvider.GEMINI -> callGemini(key, candidate, prompt, imgB64)
+                    AiProvider.OPENAI -> callOpenAi(key, candidate, prompt, imgB64)
+                }.trim()
+            }
+            if (res.isSuccess && res.getOrNull()?.isNotBlank() == true) {
+                return@withContext res
+            }
+            lastError = res.exceptionOrNull()
         }
+        Result.failure(lastError ?: IllegalStateException("OCR AI thất bại."))
     }
 
     suspend fun checkForUpdates(updateUrl: String, currentVersionCode: Int, currentVersionName: String): UpdateCheckResult =
         withContext(Dispatchers.IO) {
             val urlStr = updateUrl.trim().ifBlank {
-                com.bht.scanner.data.AppSettings.DEFAULT_GITHUB_RELEASES_API
+                AppSettings.DEFAULT_GITHUB_RELEASES_API
             }
-            val releasesPageUrl = com.bht.scanner.data.AppSettings.GITHUB_RELEASES_URL
+            val releasesPageUrl = AppSettings.GITHUB_RELEASES_URL
 
             runCatching {
                 val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -183,7 +402,6 @@ object AiScanAssistant {
                 val body = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
                 conn.disconnect()
 
-                // GitHub repo has no published release yet: try raw version.json on main branch as fallback
                 if (code == 404 && urlStr.contains("api.github.com")) {
                     val rawManifestUrl = "https://raw.githubusercontent.com/khtntn01/BHT-SCANNER/main/version.json"
                     val fallbackConn = (URL(rawManifestUrl).openConnection() as HttpURLConnection).apply {
@@ -234,7 +452,6 @@ object AiScanAssistant {
 
                 val json = JSONObject(body)
 
-                // Support GitHub Releases API JSON format
                 if (json.has("tag_name")) {
                     val tag = json.optString("tag_name", currentVersionName).trim()
                     val cleanRemote = tag.removePrefix("v").removePrefix("V")
@@ -268,7 +485,6 @@ object AiScanAssistant {
                     }
                 }
 
-                // Fallback: custom version.json manifest format
                 val remoteCode = json.optInt("versionCode", currentVersionCode)
                 val remoteName = json.optString("versionName", currentVersionName)
                 val notes = json.optString("notes", "Phiên bản mới với nhiều cải tiến.")
@@ -306,7 +522,7 @@ object AiScanAssistant {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             connectTimeout = 15000
-            readTimeout = 30000
+            readTimeout = 35000
             doOutput = true
         }
         val parts = JSONArray().apply {
@@ -332,7 +548,7 @@ object AiScanAssistant {
             ?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
         if (status !in 200..299) {
-            throw IllegalStateException("Gemini lỗi ($status): ${respText.take(180)}")
+            throw IllegalStateException("Gemini ($model) lỗi $status: ${respText.take(180)}")
         }
         val json = JSONObject(respText)
         return json
@@ -351,7 +567,7 @@ object AiScanAssistant {
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("Authorization", "Bearer $apiKey")
             connectTimeout = 15000
-            readTimeout = 30000
+            readTimeout = 35000
             doOutput = true
         }
         val contentArr = JSONArray().apply {
@@ -381,7 +597,7 @@ object AiScanAssistant {
             ?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
         if (status !in 200..299) {
-            throw IllegalStateException("OpenAI lỗi ($status): ${respText.take(180)}")
+            throw IllegalStateException("OpenAI ($model) lỗi $status: ${respText.take(180)}")
         }
         val json = JSONObject(respText)
         return json

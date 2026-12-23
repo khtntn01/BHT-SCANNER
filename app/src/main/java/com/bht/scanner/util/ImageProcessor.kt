@@ -58,7 +58,7 @@ object ImageProcessor {
      */
     fun detectDocumentCorners(
         source: Bitmap,
-        targetMax: Int = 320,
+        targetMax: Int = 384,
         computeDeskew: Boolean = true
     ): DetectionResult {
         val defaultCorners = defaultQuad()
@@ -145,21 +145,59 @@ object ImageProcessor {
             }
         }
 
-        // Stage A: Color-distance segmentation against outer border palette
-        val borderPts = ArrayList<Int>(w * 4)
-        val ringX = max(2, (w * 0.04f).toInt())
-        val ringY = max(2, (h * 0.04f).toInt())
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                if (x < ringX || x >= w - ringX || y < ringY || y >= h - ringY) {
-                    borderPts.add(y * w + x)
+        // Stage A1: Paper Whiteness / Neutrality segmentation (immune to colored wood desks & edge touching)
+        val whiteness = IntArray(n)
+        for (i in 0 until n) {
+            val r = rSm[i]
+            val g = gSm[i]
+            val b = bSm[i]
+            val maxC = max(r, max(g, b))
+            val minC = min(r, min(g, b))
+            whiteness[i] = (lSm[i] - ((maxC - minC) * 65) / 100).coerceIn(0, 255)
+        }
+        val candidates = ArrayList<Pair<List<NormPt>, String>>(3)
+
+        fun tryMaskCandidate(maskRaw: BooleanArray, label: String) {
+            val holed = fillInteriorHoles(maskRaw, w, h)
+            val closed = morphClose5x5(holed, w, h)
+            val blob = extractMainCenterComponent(closed, w, h) ?: return
+            val roughCorners = findQuadFromBlobConvexHull(blob, w, h) ?: findRoughCornersOnMask(blob, w, h) ?: return
+            val orderedRough = orderQuadClockwise(roughCorners)
+            val refined = refineQuadWithSobelAndRansac(orderedRough, gx, gy, gMag, lSm, w, h)
+            if (isValidQuad(refined)) {
+                candidates.add(refined to label)
+            } else {
+                val normRough = orderedRough.map {
+                    NormPt((it.x / w).coerceIn(0f, 1f), (it.y / h).coerceIn(0f, 1f))
+                }
+                if (isValidQuad(normRough)) {
+                    candidates.add(normRough to label)
                 }
             }
         }
-        val borderR = medianOfChannel(rSm, borderPts)
-        val borderG = medianOfChannel(gSm, borderPts)
-        val borderB = medianOfChannel(bSm, borderPts)
-        val borderL = medianOfChannel(lSm, borderPts)
+
+        val otsuWhite = computeOtsuThreshold(whiteness)
+        var whiteCnt = 0
+        for (v in whiteness) if (v >= otsuWhite) whiteCnt++
+        val whiteRatio = whiteCnt.toFloat() / n.toFloat()
+        if (whiteRatio in 0.12f..0.90f) {
+            tryMaskCandidate(BooleanArray(n) { whiteness[it] >= otsuWhite }, "Tự nhận diện trang giấy")
+        }
+
+        // Stage A2: Corner-sampled border color distance (handles colored ID cards / covers on light tables)
+        val cornerPts = ArrayList<Int>(w * 2)
+        val cw = max(3, (w * 0.06f).toInt())
+        val ch = max(3, (h * 0.06f).toInt())
+        for (y in 0 until h) {
+            if (y < ch || y >= h - ch) {
+                for (x in 0 until cw) cornerPts.add(y * w + x)
+                for (x in (w - cw) until w) cornerPts.add(y * w + x)
+            }
+        }
+        val borderR = medianOfChannel(rSm, cornerPts)
+        val borderG = medianOfChannel(gSm, cornerPts)
+        val borderB = medianOfChannel(bSm, cornerPts)
+        val borderL = medianOfChannel(lSm, cornerPts)
 
         val distMap = IntArray(n)
         for (i in 0 until n) {
@@ -169,55 +207,22 @@ object ImageProcessor {
             val db = abs(bSm[i] - borderB)
             distMap[i] = (dl + (dr + dg + db) / 3).coerceIn(0, 255)
         }
-
-        // Check contrast separation via Otsu threshold on distMap
-        val otsuThresh = computeOtsuThreshold(distMap)
+        val otsuDist = computeOtsuThreshold(distMap)
         var highDistCount = 0
-        for (v in distMap) if (v >= otsuThresh) highDistCount++
+        for (v in distMap) if (v >= otsuDist) highDistCount++
         val highRatio = highDistCount.toFloat() / n.toFloat()
-
-        var candidateA: List<NormPt>? = null
-        var labelA = ""
-
-        if (otsuThresh >= 14 && highRatio in 0.10f..0.90f) {
-            val mask = BooleanArray(n) { distMap[it] >= otsuThresh }
-            val closed = morphClose5x5(mask, w, h)
-            val blob = extractMainCenterComponent(closed, w, h)
-            if (blob != null) {
-                val roughCorners = findQuadFromBlobConvexHull(blob, w, h) ?: findRoughCornersOnMask(blob, w, h)
-                if (roughCorners != null) {
-                    val orderedRough = orderQuadClockwise(roughCorners)
-                    val refined = refineQuadWithSobelAndRansac(orderedRough, gx, gy, gMag, w, h)
-                    if (isValidQuad(refined)) {
-                        candidateA = refined
-                        labelA = "Tự nhận diện biên & cạnh"
-                    } else {
-                        val normRough = orderedRough.map {
-                            NormPt((it.x / w).coerceIn(0f, 1f), (it.y / h).coerceIn(0f, 1f))
-                        }
-                        if (isValidQuad(normRough)) {
-                            candidateA = normRough
-                            labelA = "Tự nhận diện vùng tài liệu"
-                        }
-                    }
-                }
-            }
+        if (otsuDist >= 14 && highRatio in 0.12f..0.90f) {
+            tryMaskCandidate(BooleanArray(n) { distMap[it] >= otsuDist }, "Tự nhận diện biên & màu")
         }
 
-        // Stage B: Directional Sobel Edge RANSAC (immune to uneven lighting & white-on-white paper)
-        val rawB = detectQuadFromDirectionalEdges(gx, gy, gMag, w, h)
-        val candidateB = if (rawB != null && isValidQuad(rawB)) orderNormQuadClockwise(rawB) else null
+        // Stage B: Outer-to-inner first-ridge Sobel RANSAC (white-on-white / full-frame / uneven light)
+        val rawB = detectQuadFromDirectionalEdges(gx, gy, gMag, lSm, w, h)
+        if (rawB != null && isValidQuad(rawB)) {
+            candidates.add(orderNormQuadClockwise(rawB) to "Tự nhận diện đường viền")
+        }
 
-        val bestPair: Pair<List<NormPt>, String>? = when {
-            candidateA != null && candidateB != null -> {
-                val scoreA = scoreQuadEdgeAlignment(candidateA, gx, gy, gMag, w, h)
-                val scoreB = scoreQuadEdgeAlignment(candidateB, gx, gy, gMag, w, h)
-                if (scoreB > scoreA * 1.15f) candidateB to "Tự nhận diện đường viền"
-                else candidateA to labelA
-            }
-            candidateA != null -> candidateA to labelA
-            candidateB != null -> candidateB to "Tự nhận diện đường viền"
-            else -> null
+        val bestPair = candidates.maxByOrNull { (quad, _) ->
+            scoreQuadEdgeAlignment(quad, gx, gy, gMag, lSm, w, h)
         }
 
         val detected = bestPair != null
@@ -226,6 +231,44 @@ object ImageProcessor {
             detected = detected,
             sourceLabel = bestPair?.second ?: "Khung mặc định"
         )
+    }
+
+    /**
+     * Flood-fills exterior background from image borders on !mask so any dark paragraphs,
+     * black banners, tables, or photos enclosed inside the paper are filled cleanly.
+     */
+    private fun fillInteriorHoles(mask: BooleanArray, w: Int, h: Int): BooleanArray {
+        val n = w * h
+        val exterior = BooleanArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+
+        fun seed(idx: Int) {
+            if (!mask[idx] && !exterior[idx]) {
+                exterior[idx] = true
+                queue[tail++] = idx
+            }
+        }
+        for (x in 0 until w) {
+            seed(x)
+            seed((h - 1) * w + x)
+        }
+        for (y in 0 until h) {
+            seed(y * w)
+            seed(y * w + w - 1)
+        }
+
+        while (head < tail) {
+            val idx = queue[head++]
+            val x = idx % w
+            val y = idx / w
+            if (x > 0) seed(idx - 1)
+            if (x < w - 1) seed(idx + 1)
+            if (y > 0) seed(idx - w)
+            if (y < h - 1) seed(idx + w)
+        }
+        return BooleanArray(n) { mask[it] || !exterior[it] }
     }
 
     private fun boxBlur5(src: IntArray, w: Int, h: Int): IntArray {
@@ -381,8 +424,8 @@ object ImageProcessor {
 
             val areaRatio = area.toFloat() / n.toFloat()
             val borderRatio = borderHits.toFloat() / max(1, area).toFloat()
-            // Favor large blobs in center; penalize thin frame-border bands
-            if (areaRatio in 0.10f..0.92f && centerHits > 20 && borderRatio < 0.25f) {
+            // Favor large blobs in center; allow paper touching 1-2 sides of the photo
+            if (areaRatio in 0.10f..0.94f && centerHits > 20 && borderRatio < 0.45f) {
                 val score = centerHits * 3.0 + area
                 if (score > bestScore) {
                     bestScore = score
@@ -476,6 +519,7 @@ object ImageProcessor {
         gx: FloatArray,
         gy: FloatArray,
         gMag: FloatArray,
+        lSm: IntArray,
         w: Int,
         h: Int
     ): Float {
@@ -486,27 +530,39 @@ object ImageProcessor {
             val b = NormPt(normQuad[(side + 1) % 4].x * w, normQuad[(side + 1) % 4].y * h)
             val len = hypot(b.x - a.x, b.y - a.y)
             if (len < 8f) continue
-            val nx = -(b.y - a.y) / len
-            val ny = (b.x - a.x) / len
+            // Clockwise edge: outward normal is (+ty, -tx)
+            val tx = (b.x - a.x) / len
+            val ty = (b.y - a.y) / len
+            val nx = ty
+            val ny = -tx
             for (s in 2..18) {
                 val t = s / 20f
                 val sx = (a.x + (b.x - a.x) * t).roundToInt()
                 val sy = (a.y + (b.y - a.y) * t).roundToInt()
                 var bestLocal = 0f
-                for (d in -2..2) {
+                for (d in -3..3) {
                     val px = (sx + nx * d).roundToInt()
                     val py = (sy + ny * d).roundToInt()
-                    if (px in 1 until w - 1 && py in 1 until h - 1) {
+                    if (px in 4 until w - 4 && py in 4 until h - 4) {
                         val idx = py * w + px
                         val align = abs(gx[idx] * nx + gy[idx] * ny)
-                        if (align > bestLocal && gMag[idx] > 16f) bestLocal = align
+                        val ox = (px + nx * 4).roundToInt().coerceIn(0, w - 1)
+                        val oy = (py + ny * 4).roundToInt().coerceIn(0, h - 1)
+                        val ix = (px - nx * 4).roundToInt().coerceIn(0, w - 1)
+                        val iy = (py - ny * 4).roundToInt().coerceIn(0, h - 1)
+                        // True paper border separates background outside from paper inside (unlike inner text lines)
+                        val regionContrast = abs(lSm[iy * w + ix] - lSm[oy * w + ox]).toFloat()
+                        val score = align * 0.6f + regionContrast * 1.4f
+                        if (score > bestLocal && gMag[idx] > 14f) bestLocal = score
                     }
                 }
                 total += bestLocal
                 count++
             }
         }
-        return if (count > 0) total / count else 0f
+        val avgEdge = if (count > 0) total / count else 0f
+        val areaBonus = 1f + 0.25f * polygonArea(normQuad)
+        return avgEdge * areaBonus
     }
 
     private fun findRoughCornersOnMask(mask: BooleanArray, w: Int, h: Int): List<NormPt>? {
@@ -551,6 +607,7 @@ object ImageProcessor {
         gx: FloatArray,
         gy: FloatArray,
         gMag: FloatArray,
+        lSm: IntArray,
         w: Int,
         h: Int
     ): List<NormPt> {
@@ -563,34 +620,37 @@ object ImageProcessor {
             val edgeLen = hypot(b.x - a.x, b.y - a.y)
             if (edgeLen < 16f) return emptyList()
 
-            // Unit normal pointing roughly perpendicular to edge A->B
+            // Unit tangent A->B and outward normal (clockwise polygon in screen coords)
             val tx = (b.x - a.x) / edgeLen
             val ty = (b.y - a.y) / edgeLen
-            val nx = -ty
-            val ny = tx
+            val nx = ty
+            val ny = -tx
 
             val snappedPts = ArrayList<NormPt>(24)
             val samples = 24
             for (s in 0 until samples) {
-                // Skip outer 12% near corners to ignore rounded ID corners / corner shadows
                 val t = 0.12f + 0.76f * (s.toFloat() / (samples - 1))
                 val sx = a.x + (b.x - a.x) * t
                 val sy = a.y + (b.y - a.y) * t
 
-                var bestScore = 18f // minimum directional gradient magnitude
+                var bestScore = 18f
                 var bestPx = sx
                 var bestPy = sy
 
                 for (d in -searchRadius..searchRadius) {
                     val px = (sx + nx * d).roundToInt()
                     val py = (sy + ny * d).roundToInt()
-                    if (px !in 2 until w - 2 || py !in 2 until h - 2) continue
+                    if (px !in 4 until w - 4 || py !in 4 until h - 4) continue
                     val idx = py * w + px
-                    // Directional Sobel component aligned with edge normal
                     val dirGrad = abs(gx[idx] * nx + gy[idx] * ny)
-                    // Strong preference for staying near segmented paper edge (avoids inner text lines)
-                    val score = dirGrad * (1f - 0.05f * abs(d))
-                    if (score > bestScore && gMag[idx] > 20f) {
+                    val ox = (px + nx * 4).roundToInt().coerceIn(0, w - 1)
+                    val oy = (py + ny * 4).roundToInt().coerceIn(0, h - 1)
+                    val ix = (px - nx * 4).roundToInt().coerceIn(0, w - 1)
+                    val iy = (py - ny * 4).roundToInt().coerceIn(0, h - 1)
+                    // Favor boundaries separating different inside/outside region luminance
+                    val regionDiff = abs(lSm[iy * w + ix] - lSm[oy * w + ox]).toFloat()
+                    val score = (dirGrad * 0.7f + regionDiff * 1.1f) * (1f - 0.04f * abs(d))
+                    if (score > bestScore && gMag[idx] > 18f) {
                         bestScore = score
                         bestPx = px.toFloat()
                         bestPy = py.toFloat()
@@ -618,6 +678,7 @@ object ImageProcessor {
         gx: FloatArray,
         gy: FloatArray,
         gMag: FloatArray,
+        lSm: IntArray,
         w: Int,
         h: Int
     ): List<NormPt>? {
@@ -625,64 +686,66 @@ object ImageProcessor {
         val marginY = max(3, (h * 0.02f).toInt())
         val bandY = (h * 0.36f).toInt()
         val bandX = (w * 0.36f).toInt()
-        val minGrad = 24f
+        val minGrad = 22f
 
-        // Collect strongest outermost horizontal-ish edge pixel in Top & Bottom bands
-        val topPts = ArrayList<NormPt>()
-        val botPts = ArrayList<NormPt>()
-        for (x in (w * 0.12f).toInt() until (w * 0.88f).toInt() step 2) {
-            var bestTopY = -1
-            var bestTopScore = minGrad
-            for (y in marginY until bandY) {
+        // Scan OUTSIDE-INWARD and stop at the FIRST local ridge separating distinct outer/inner regions!
+        // This prevents bold black headings/tables inside the document from hijacking the paper border.
+        fun firstRidgeInColumn(x: Int, startY: Int, endY: Int, stepY: Int): Int {
+            var y = startY
+            while ((stepY > 0 && y < endY - 2) || (stepY < 0 && y > endY + 2)) {
                 val idx = y * w + x
                 val score = abs(gy[idx]) - 0.5f * abs(gx[idx])
-                if (score > bestTopScore && gMag[idx] > minGrad) {
-                    bestTopScore = score
-                    bestTopY = y
+                if (score > minGrad && gMag[idx] > minGrad) {
+                    val prevScore = abs(gy[(y - stepY) * w + x]) - 0.5f * abs(gx[(y - stepY) * w + x])
+                    val nextScore = abs(gy[(y + stepY) * w + x]) - 0.5f * abs(gx[(y + stepY) * w + x])
+                    if (score >= prevScore && score >= nextScore) {
+                        val yOut = (y - stepY * 4).coerceIn(0, h - 1)
+                        val yIn = (y + stepY * 4).coerceIn(0, h - 1)
+                        val diff = abs(lSm[yIn * w + x] - lSm[yOut * w + x])
+                        if (diff >= 10 || score > 34f) return y
+                    }
                 }
+                y += stepY
             }
-            if (bestTopY > 0) topPts.add(NormPt(x.toFloat(), bestTopY.toFloat()))
-
-            var bestBotY = -1
-            var bestBotScore = minGrad
-            for (y in (h - marginY) downTo (h - bandY)) {
-                val idx = y * w + x
-                val score = abs(gy[idx]) - 0.5f * abs(gx[idx])
-                if (score > bestBotScore && gMag[idx] > minGrad) {
-                    bestBotScore = score
-                    bestBotY = y
-                }
-            }
-            if (bestBotY > 0) botPts.add(NormPt(x.toFloat(), bestBotY.toFloat()))
+            return -1
         }
 
-        // Collect strongest outermost vertical-ish edge pixel in Left & Right bands
+        fun firstRidgeInRow(y: Int, startX: Int, endX: Int, stepX: Int): Int {
+            var x = startX
+            while ((stepX > 0 && x < endX - 2) || (stepX < 0 && x > endX + 2)) {
+                val idx = y * w + x
+                val score = abs(gx[idx]) - 0.5f * abs(gy[idx])
+                if (score > minGrad && gMag[idx] > minGrad) {
+                    val prevScore = abs(gx[y * w + x - stepX]) - 0.5f * abs(gy[y * w + x - stepX])
+                    val nextScore = abs(gx[y * w + x + stepX]) - 0.5f * abs(gy[y * w + x + stepX])
+                    if (score >= prevScore && score >= nextScore) {
+                        val xOut = (x - stepX * 4).coerceIn(0, w - 1)
+                        val xIn = (x + stepX * 4).coerceIn(0, w - 1)
+                        val diff = abs(lSm[y * w + xIn] - lSm[y * w + xOut])
+                        if (diff >= 10 || score > 34f) return x
+                    }
+                }
+                x += stepX
+            }
+            return -1
+        }
+
+        val topPts = ArrayList<NormPt>()
+        val botPts = ArrayList<NormPt>()
+        for (x in (w * 0.14f).toInt() until (w * 0.86f).toInt() step 2) {
+            val ty = firstRidgeInColumn(x, marginY, bandY, 1)
+            if (ty > 0) topPts.add(NormPt(x.toFloat(), ty.toFloat()))
+            val by = firstRidgeInColumn(x, h - marginY, h - bandY, -1)
+            if (by > 0) botPts.add(NormPt(x.toFloat(), by.toFloat()))
+        }
+
         val leftPts = ArrayList<NormPt>()
         val rightPts = ArrayList<NormPt>()
-        for (y in (h * 0.12f).toInt() until (h * 0.88f).toInt() step 2) {
-            var bestLeftX = -1
-            var bestLeftScore = minGrad
-            for (x in marginX until bandX) {
-                val idx = y * w + x
-                val score = abs(gx[idx]) - 0.5f * abs(gy[idx])
-                if (score > bestLeftScore && gMag[idx] > minGrad) {
-                    bestLeftScore = score
-                    bestLeftX = x
-                }
-            }
-            if (bestLeftX > 0) leftPts.add(NormPt(bestLeftX.toFloat(), y.toFloat()))
-
-            var bestRightX = -1
-            var bestRightScore = minGrad
-            for (x in (w - marginX) downTo (w - bandX)) {
-                val idx = y * w + x
-                val score = abs(gx[idx]) - 0.5f * abs(gy[idx])
-                if (score > bestRightScore && gMag[idx] > minGrad) {
-                    bestRightScore = score
-                    bestRightX = x
-                }
-            }
-            if (bestRightX > 0) rightPts.add(NormPt(bestRightX.toFloat(), y.toFloat()))
+        for (y in (h * 0.14f).toInt() until (h * 0.86f).toInt() step 2) {
+            val lx = firstRidgeInRow(y, marginX, bandX, 1)
+            if (lx > 0) leftPts.add(NormPt(lx.toFloat(), y.toFloat()))
+            val rx = firstRidgeInRow(y, w - marginX, w - bandX, -1)
+            if (rx > 0) rightPts.add(NormPt(rx.toFloat(), y.toFloat()))
         }
 
         val minSupportX = max(10, (w * 0.14f).toInt())
