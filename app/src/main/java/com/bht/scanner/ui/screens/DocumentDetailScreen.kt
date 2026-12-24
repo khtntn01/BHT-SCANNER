@@ -735,7 +735,13 @@ fun DocumentDetailScreen(
                                         val cleanOrig = ImageProcessor.decodeSampledBitmapFromFile(page.originalPath, 2800)
                                             ?: return@withContext null
                                         val reFiltered = ImageProcessor.applyFilter(
-                                            cleanOrig, page.filter, page.brightness, page.contrast
+                                            cleanOrig,
+                                            page.filter,
+                                            page.brightness,
+                                            page.contrast,
+                                            page.saturation,
+                                            page.sharpness,
+                                            page.warmth
                                         )
                                         val out = createOutputFile("nowm")
                                         ImageProcessor.saveBitmapJpeg(reFiltered, out, 95)

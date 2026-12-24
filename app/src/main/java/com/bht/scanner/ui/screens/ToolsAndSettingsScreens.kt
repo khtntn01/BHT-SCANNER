@@ -901,7 +901,7 @@ fun SettingsScreen(
             onDismissRequest = { showFilterDialog = false },
             title = { Text("Chọn bộ lọc mặc định") },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     ScanFilter.entries.forEach { f ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

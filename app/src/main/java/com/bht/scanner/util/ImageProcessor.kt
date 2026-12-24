@@ -25,6 +25,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -1686,22 +1687,25 @@ object ImageProcessor {
     }
 
     /**
-     * CS Scanner-grade document enhancement pipeline:
-     * - Magic Color / Grayscale / Sharp Eco: removes shadows via local illumination + clean white snap + unsharp.
-     * - Black & White: uses Illumination-Normalized Sauvola local variance thresholding so letters NEVER blot
-     *   or lose inner loops ('e','a','o', Vietnamese accents) while keeping blank margins spotless white.
+     * Applies document enhancement filters with chroma-aware color fidelity, true Sauvola B&W,
+     * and high-impact custom studio adjustments (exposure gamma, S-curve contrast, saturation,
+     * luminance sharpness, and color temperature warmth).
      */
     fun applyFilter(
         source: Bitmap,
         filter: ScanFilter,
-        brightness: Float = 0f,   // -100..100
-        contrast: Float = 1f      // 0.5..2.0
+        brightness: Float = 0f,     // -80..80
+        contrast: Float = 1f,       // 0.4..2.4
+        saturation: Float = 1f,     // 0.0..2.2
+        sharpness: Float = 0f,      // 0.0..2.0
+        warmth: Float = 0f          // -50..50
     ): Bitmap {
         val w = source.width
         val h = source.height
         val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
 
-        if (filter == ScanFilter.ORIGINAL && brightness == 0f && contrast == 1f) {
+        val hasCustomAdj = brightness != 0f || contrast != 1f || saturation != 1f || sharpness > 0.02f || warmth != 0f
+        if (filter == ScanFilter.ORIGINAL && !hasCustomAdj) {
             val canvas = Canvas(output)
             canvas.drawBitmap(source, 0f, 0f, null)
             return output
@@ -1710,67 +1714,23 @@ object ImageProcessor {
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        when (filter) {
-            ScanFilter.ORIGINAL -> {
-                // Only manual brightness/contrast applied below if changed
-            }
-            ScanFilter.MAGIC_COLOR -> {
-                enhanceDocumentScanPixels(
+        val isBwThresholdFilter = filter == ScanFilter.BLACK_WHITE || filter == ScanFilter.HIGH_CONTRAST_BW
+        if (isBwThresholdFilter) {
+            normalizeIlluminationOnlyPixels(pixels, w, h)
+            applyBwPassPixels(pixels, w, h, filter, brightness, contrast, sharpness, warmth)
+        } else {
+            applyBaseFilterPixels(pixels, w, h, filter)
+            if (hasCustomAdj) {
+                applyCustomAdjustmentsPixels(
                     pixels = pixels,
                     w = w,
                     h = h,
-                    saturation = 1.28f,
-                    sharpenAmount = 0.80f,
-                    whiteSnap = 0.78f,
-                    inkBoost = 1.48f
+                    brightness = brightness,
+                    contrast = contrast,
+                    saturation = saturation,
+                    sharpness = sharpness,
+                    warmth = warmth
                 )
-            }
-            ScanFilter.BLACK_WHITE -> {
-                // Normalize local paper shadow WITHOUT darkening ink gaps, then crisp Sauvola threshold
-                normalizeIlluminationOnlyPixels(pixels, w, h)
-                unsharpMaskPixels(pixels, w, h, amount = 0.45f)
-                applyAdaptiveBwPixels(pixels, w, h)
-            }
-            ScanFilter.GRAYSCALE -> {
-                enhanceDocumentScanPixels(
-                    pixels = pixels,
-                    w = w,
-                    h = h,
-                    saturation = 0f,
-                    sharpenAmount = 0.75f,
-                    whiteSnap = 0.80f,
-                    inkBoost = 1.42f
-                )
-            }
-            ScanFilter.SHARP_ECO -> {
-                enhanceDocumentScanPixels(
-                    pixels = pixels,
-                    w = w,
-                    h = h,
-                    saturation = 0.45f,
-                    sharpenAmount = 0.95f,
-                    whiteSnap = 0.74f,
-                    inkBoost = 1.60f
-                )
-            }
-            ScanFilter.INVERT -> {
-                for (i in pixels.indices) {
-                    val p = pixels[i]
-                    val r = 255 - ((p shr 16) and 0xFF)
-                    val g = 255 - ((p shr 8) and 0xFF)
-                    val b = 255 - (p and 0xFF)
-                    pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                }
-            }
-        }
-
-        if (brightness != 0f || contrast != 1f) {
-            for (i in pixels.indices) {
-                val p = pixels[i]
-                val r = (((((p shr 16) and 0xFF) - 128f) * contrast + 128f) + brightness).roundToInt().coerceIn(0, 255)
-                val g = (((((p shr 8) and 0xFF) - 128f) * contrast + 128f) + brightness).roundToInt().coerceIn(0, 255)
-                val b = ((((p and 0xFF) - 128f) * contrast + 128f) + brightness).roundToInt().coerceIn(0, 255)
-                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
 
@@ -1779,7 +1739,331 @@ object ImageProcessor {
     }
 
     /**
-     * Local paper illumination normalization + S-curve ink contrast + 3x3 unsharp mask.
+     * Pre-normalizes local lighting once so live B&W slider previews only re-run fast Sauvola thresholding.
+     */
+    fun normalizeIllumination(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        normalizeIlluminationOnlyPixels(pixels, w, h)
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+    }
+
+    /**
+     * Runs only fast B&W thresholding & unsharp on an already illumination-normalized preview bitmap (<10ms).
+     */
+    fun applyBwFromNormalized(
+        normalizedSource: Bitmap,
+        filter: ScanFilter,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        sharpness: Float = 0f,
+        warmth: Float = 0f
+    ): Bitmap {
+        val w = normalizedSource.width
+        val h = normalizedSource.height
+        val pixels = IntArray(w * h)
+        normalizedSource.getPixels(pixels, 0, w, 0, 0, w, h)
+        applyBwPassPixels(pixels, w, h, filter, brightness, contrast, sharpness, warmth)
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, w, 0, 0, w, h)
+        }
+    }
+
+    private fun applyBwPassPixels(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        filter: ScanFilter,
+        brightness: Float,
+        contrast: Float,
+        sharpness: Float,
+        warmth: Float
+    ) {
+        val highContrast = filter == ScanFilter.HIGH_CONTRAST_BW
+        val baseSharp = if (highContrast) 0.78f else 0.45f
+        val baseK = if (highContrast) 0.14f else 0.24f
+        val baseShift = if (highContrast) 16f else 0f
+        val blackVal = if (highContrast) 0 else 10
+
+        val sharpAmt = (baseSharp + (contrast - 1f) * 0.35f + sharpness * 0.45f).coerceIn(0.15f, 1.60f)
+        unsharpMaskPixels(pixels, w, h, amount = sharpAmt, noiseGate = 7)
+        applyAdaptiveBwPixels(
+            pixels = pixels,
+            w = w,
+            h = h,
+            kSauvola = (baseK - (contrast - 1f) * 0.08f).coerceIn(0.05f, 0.42f),
+            thresholdShift = -brightness * 0.58f + baseShift,
+            blackLevel = blackVal
+        )
+        if (abs(warmth) > 0.5f) {
+            applyCustomAdjustmentsPixels(
+                pixels, w, h,
+                brightness = 0f, contrast = 1f, saturation = 1f, sharpness = 0f, warmth = warmth
+            )
+        }
+    }
+
+    /**
+     * Runs only the base preset filter on [source] (ideal for caching live preview before interactive slider edits).
+     */
+    fun applyBaseFilter(source: Bitmap, filter: ScanFilter): Bitmap {
+        val w = source.width
+        val h = source.height
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (filter == ScanFilter.ORIGINAL) {
+            Canvas(output).drawBitmap(source, 0f, 0f, null)
+            return output
+        }
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        applyBaseFilterPixels(pixels, w, h, filter)
+        output.setPixels(pixels, 0, w, 0, 0, w, h)
+        return output
+    }
+
+    /**
+     * Runs only fast interactive adjustments on an already base-filtered preview bitmap (<12ms on preview sizes).
+     */
+    fun applyCustomAdjustments(
+        source: Bitmap,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        saturation: Float = 1f,
+        sharpness: Float = 0f,
+        warmth: Float = 0f
+    ): Bitmap {
+        val w = source.width
+        val h = source.height
+        val output = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (brightness == 0f && contrast == 1f && saturation == 1f && sharpness <= 0.02f && warmth == 0f) {
+            Canvas(output).drawBitmap(source, 0f, 0f, null)
+            return output
+        }
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        applyCustomAdjustmentsPixels(pixels, w, h, brightness, contrast, saturation, sharpness, warmth)
+        output.setPixels(pixels, 0, w, 0, 0, w, h)
+        return output
+    }
+
+    private fun applyBaseFilterPixels(pixels: IntArray, w: Int, h: Int, filter: ScanFilter) {
+        when (filter) {
+            ScanFilter.ORIGINAL -> Unit
+            ScanFilter.MAGIC_COLOR -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 1.16f,
+                    sharpenAmount = 0.85f,
+                    whiteSnap = 0.78f,
+                    inkBoost = 1.46f,
+                    vibrance = 0.30f,
+                    paperWhiteFloor = 255,
+                    chromaProtect = true
+                )
+            }
+            ScanFilter.VIVID_COLOR -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 1.32f,
+                    sharpenAmount = 0.96f,
+                    whiteSnap = 0.75f,
+                    inkBoost = 1.56f,
+                    vibrance = 0.45f,
+                    paperWhiteFloor = 255,
+                    chromaProtect = true
+                )
+            }
+            ScanFilter.SOFT_TONE -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 0.94f,
+                    sharpenAmount = 0.52f,
+                    whiteSnap = 0.83f,
+                    inkBoost = 1.24f,
+                    vibrance = 0.10f,
+                    paperWhiteFloor = 246,
+                    warmTint = 10f,
+                    chromaProtect = true
+                )
+            }
+            ScanFilter.WHITEBOARD -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 1.42f,
+                    sharpenAmount = 1.05f,
+                    whiteSnap = 0.68f,
+                    inkBoost = 1.65f,
+                    vibrance = 0.55f,
+                    paperWhiteFloor = 255,
+                    chromaProtect = true
+                )
+            }
+            ScanFilter.BLACK_WHITE -> {
+                normalizeIlluminationOnlyPixels(pixels, w, h)
+                unsharpMaskPixels(pixels, w, h, amount = 0.45f, noiseGate = 7)
+                applyAdaptiveBwPixels(pixels, w, h, kSauvola = 0.24f, thresholdShift = 0f, blackLevel = 10)
+            }
+            ScanFilter.HIGH_CONTRAST_BW -> {
+                normalizeIlluminationOnlyPixels(pixels, w, h)
+                unsharpMaskPixels(pixels, w, h, amount = 0.78f, noiseGate = 6)
+                applyAdaptiveBwPixels(pixels, w, h, kSauvola = 0.14f, thresholdShift = 16f, blackLevel = 0)
+            }
+            ScanFilter.GRAYSCALE -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 0f,
+                    sharpenAmount = 0.80f,
+                    whiteSnap = 0.79f,
+                    inkBoost = 1.44f,
+                    chromaProtect = false
+                )
+            }
+            ScanFilter.SHARP_ECO -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 0.40f,
+                    sharpenAmount = 1.08f,
+                    whiteSnap = 0.71f,
+                    inkBoost = 1.22f,
+                    chromaProtect = true,
+                    ecoLighten = true
+                )
+            }
+            ScanFilter.WARM_SEPIA -> {
+                enhanceDocumentScanPixels(
+                    pixels = pixels, w = w, h = h,
+                    saturation = 0f,
+                    sharpenAmount = 0.76f,
+                    whiteSnap = 0.81f,
+                    inkBoost = 1.38f,
+                    chromaProtect = false
+                )
+                for (i in pixels.indices) {
+                    val p = pixels[i]
+                    val l = (p shr 16) and 0xFF
+                    val r = (l * 1.02f + 8f).roundToInt().coerceIn(26, 252)
+                    val g = (l * 0.92f + 4f).roundToInt().coerceIn(20, 236)
+                    val b = (l * 0.74f).roundToInt().coerceIn(12, 202)
+                    pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            ScanFilter.INVERT -> {
+                normalizeIlluminationOnlyPixels(pixels, w, h)
+                unsharpMaskPixels(pixels, w, h, amount = 0.65f, noiseGate = 7)
+                for (i in pixels.indices) {
+                    val p = pixels[i]
+                    val r = (255 - ((p shr 16) and 0xFF)).let { ((it - 128) * 1.15f + 128).roundToInt().coerceIn(14, 248) }
+                    val g = (255 - ((p shr 8) and 0xFF)).let { ((it - 128) * 1.15f + 128).roundToInt().coerceIn(14, 248) }
+                    val b = (255 - (p and 0xFF)).let { ((it - 128) * 1.15f + 128).roundToInt().coerceIn(18, 252) }
+                    pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            ScanFilter.CUSTOM -> {
+                // Clean illumination normalization only — retains full highlight/midtone/color headroom for custom sliders
+                normalizeIlluminationOnlyPixels(pixels, w, h)
+                unsharpMaskPixels(pixels, w, h, amount = 0.35f, noiseGate = 8)
+            }
+        }
+    }
+
+    /**
+     * Applies noticeable, studio-grade interactive adjustments:
+     * - Brightness (-80..80): midtone gamma + soft exposure lift (deepens faint ink OR lifts overall exposure clearly)
+     * - Contrast (0.4..2.4): smooth pivot stretch + S-curve crispness
+     * - Warmth (-50..50): daylight cool <-> warm paper white-point shift
+     * - Saturation (0.0..2.2): color richness / clean monochrome
+     * - Sharpness (0.0..2.0): crisp low-gate luminance unsharp mask
+     */
+    internal fun applyCustomAdjustmentsPixels(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        saturation: Float = 1f,
+        sharpness: Float = 0f,
+        warmth: Float = 0f
+    ) {
+        val applyTone = abs(brightness) > 0.25f || abs(contrast - 1f) > 0.01f
+        val toneLut = if (applyTone) {
+            IntArray(256) { v ->
+                var n = v / 255f
+                if (abs(brightness) > 0.25f) {
+                    val bNorm = (brightness / 80f).coerceIn(-1f, 1f)
+                    val gamma = 2.0.pow((-bNorm * 1.18).toDouble()).toFloat()
+                    n = n.pow(gamma)
+                    n = (n + bNorm * 0.14f).coerceIn(0f, 1f)
+                }
+                if (abs(contrast - 1f) > 0.01f) {
+                    val c = contrast.coerceIn(0.35f, 2.6f)
+                    val lin = ((n - 0.52f) * c + 0.52f).coerceIn(0f, 1f)
+                    n = if (c > 1f) {
+                        val sCurve = n * n * (3f - 2f * n)
+                        val mix = ((c - 1f) / 1.4f).coerceIn(0f, 0.35f)
+                        (lin * (1f - mix) + sCurve * mix).coerceIn(0f, 1f)
+                    } else {
+                        lin
+                    }
+                }
+                (n * 255f).roundToInt().coerceIn(0, 255)
+            }
+        } else null
+
+        val applySat = abs(saturation - 1f) > 0.01f
+        val applyWarmth = abs(warmth) > 0.25f
+        val warmNorm = (warmth / 50f).coerceIn(-1f, 1f)
+
+        if (toneLut != null || applySat || applyWarmth) {
+            for (i in pixels.indices) {
+                val p = pixels[i]
+                var r = (p shr 16) and 0xFF
+                var g = (p shr 8) and 0xFF
+                var b = p and 0xFF
+
+                if (toneLut != null) {
+                    r = toneLut[r]
+                    g = toneLut[g]
+                    b = toneLut[b]
+                }
+
+                var rf = r.toFloat()
+                var gf = g.toFloat()
+                var bf = b.toFloat()
+
+                if (applyWarmth) {
+                    val lumaWeight = ((rf * 0.299f + gf * 0.587f + bf * 0.114f) / 255f).coerceIn(0.20f, 1f)
+                    rf = (rf + warmNorm * 34f * lumaWeight).coerceIn(0f, 255f)
+                    gf = (gf + warmNorm * 8f * lumaWeight).coerceIn(0f, 255f)
+                    bf = (bf - warmNorm * 38f * lumaWeight).coerceIn(0f, 255f)
+                }
+
+                if (applySat) {
+                    val gray = rf * 0.299f + gf * 0.587f + bf * 0.114f
+                    val sat = saturation.coerceIn(0f, 2.5f)
+                    rf = (gray + (rf - gray) * sat).coerceIn(0f, 255f)
+                    gf = (gray + (gf - gray) * sat).coerceIn(0f, 255f)
+                    bf = (gray + (bf - gray) * sat).coerceIn(0f, 255f)
+                }
+
+                pixels[i] = (0xFF shl 24) or
+                    (rf.roundToInt().coerceIn(0, 255) shl 16) or
+                    (gf.roundToInt().coerceIn(0, 255) shl 8) or
+                    bf.roundToInt().coerceIn(0, 255)
+            }
+        }
+
+        if (sharpness > 0.04f) {
+            val gate = if (sharpness > 0.7f) 3 else 5
+            unsharpMaskPixels(pixels, w, h, amount = (sharpness * 1.15f).coerceIn(0f, 2.3f), noiseGate = gate)
+        }
+    }
+
+    /**
+     * Local paper illumination normalization + chroma-preserving document enhancement + vibrance + unsharp mask.
      */
     internal fun enhanceDocumentScanPixels(
         pixels: IntArray,
@@ -1788,10 +2072,15 @@ object ImageProcessor {
         saturation: Float,
         sharpenAmount: Float,
         whiteSnap: Float,
-        inkBoost: Float
+        inkBoost: Float,
+        vibrance: Float = 0f,
+        paperWhiteFloor: Int = 255,
+        warmTint: Float = 0f,
+        chromaProtect: Boolean = true,
+        ecoLighten: Boolean = false
     ) {
         if (w < 16 || h < 16) return
-        val tile = max(8, min(w, h) / 48)
+        val tile = max(12, min(w, h) / 28)
         val gw = ((w + tile - 1) / tile).coerceAtLeast(2)
         val gh = ((h + tile - 1) / tile).coerceAtLeast(2)
         val bgR = FloatArray(gw * gh)
@@ -1804,7 +2093,7 @@ object ImageProcessor {
         val gHist = IntArray(256)
         val bHist = IntArray(256)
 
-        // 1. Estimate 85th-percentile bright paper color inside each local tile (ignores dark ink)
+        // 1. Estimate 92nd-percentile bright paper color inside each local tile (ignores dark ink)
         for (ty in 0 until gh) {
             val y0 = ty * tile
             val y1 = min(h, y0 + tile)
@@ -1854,7 +2143,7 @@ object ImageProcessor {
             }
         }
 
-        // 2. Smooth background envelope (3x3 max bridge over dark photos/headers, then 2x box smooth)
+        // 2. Smooth background envelope (3x3 max bridge over dark photos/headers, then 3x box smooth)
         fun max3x3(arr: FloatArray): FloatArray {
             val out = FloatArray(arr.size)
             for (y in 0 until gh) {
@@ -1891,12 +2180,14 @@ object ImageProcessor {
             return out
         }
 
-        val sR = smooth3x3(smooth3x3(max3x3(bgR)))
-        val sG = smooth3x3(smooth3x3(max3x3(bgG)))
-        val sB = smooth3x3(smooth3x3(max3x3(bgB)))
-        val sL = smooth3x3(smooth3x3(max3x3(bgL)))
+        val sR = smooth3x3(smooth3x3(smooth3x3(max3x3(bgR))))
+        val sG = smooth3x3(smooth3x3(smooth3x3(max3x3(bgG))))
+        val sB = smooth3x3(smooth3x3(smooth3x3(max3x3(bgB))))
+        val sL = smooth3x3(smooth3x3(smooth3x3(max3x3(bgL))))
 
-        // 3. Per-pixel local illumination division + paper whitening + ink contrast boost
+        val whiteCeiling = paperWhiteFloor / 255f
+
+        // 3. Per-pixel local illumination division + chroma-aware paper whitening + vibrance + ink clarity
         for (y in 0 until h) {
             val fy = (y.toFloat() / tile) - 0.5f
             val ty0 = fy.toInt().coerceIn(0, gh - 1)
@@ -1938,31 +2229,55 @@ object ImageProcessor {
                 val gNorm = (g * (0.65f * (252f / gBg) + 0.35f * lGain)).coerceIn(0f, 255f)
                 val bNorm = (b * (0.65f * (252f / bBg) + 0.35f * lGain)).coerceIn(0f, 255f)
 
+                // Preserve colorful highlighters, red seals & blue pen ink instead of bleaching them white
+                val maxN = max(rNorm, max(gNorm, bNorm))
+                val minN = min(rNorm, min(gNorm, bNorm))
+                val pixelChroma = if (maxN > 8f) (maxN - minN) / maxN else 0f
+                val colorProtectStrength = if (chromaProtect) ((pixelChroma - 0.12f) / 0.18f).coerceIn(0f, 1f) else 0f
+
                 val lum = (rNorm * 0.299f + gNorm * 0.587f + bNorm * 0.114f) / 255f
-                val targetLum = if (lum >= whiteSnap) {
-                    // Clean paper highlight snap to pure flat white (removes residual grain & wrinkles)
+                val neutralTargetLum = if (lum >= whiteSnap) {
                     val t = ((lum - whiteSnap) / (1f - whiteSnap).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
                     val smooth = t * t * (3f - 2f * t)
                     whiteSnap + (1f - whiteSnap) * (0.65f + 0.35f * smooth).coerceAtMost(1f)
                 } else {
-                    // Crisp S-curve ink darkening (lifts faint shadows while deepening thin pen/printed text)
                     val norm = (lum / whiteSnap).coerceIn(0f, 1f)
-                    val boosted = Math.pow(norm.toDouble(), inkBoost.toDouble()).toFloat()
+                    val boosted = norm.toDouble().pow(inkBoost.toDouble()).toFloat()
                     (boosted * whiteSnap).coerceIn(0f, 1f)
                 }
 
-                // Force near-white background pixels (> 228/255) to spotless 255 white
-                val finalLum = if (targetLum > 0.89f) 1f else targetLum
+                // For chromatic strokes/highlighters, gently enrich contrast without blowing out luminance
+                val colorTargetLum = (lum.toDouble().pow((inkBoost * 0.65f + 0.35f).toDouble()).toFloat())
+                    .coerceIn(0f, 0.96f)
+                val blendedLum = neutralTargetLum * (1f - colorProtectStrength) + colorTargetLum * colorProtectStrength
+
+                // Snap only neutral near-white paper margins (> 0.89) cleanly to paperWhiteFloor
+                var finalLum = if (blendedLum > 0.89f && colorProtectStrength < 0.25f) whiteCeiling else blendedLum.coerceAtMost(whiteCeiling)
+                if (ecoLighten && finalLum < 0.72f) {
+                    finalLum = (finalLum * 0.78f + 0.14f).coerceIn(0.14f, whiteCeiling)
+                }
+
                 val scale = if (lum > 0.01f) (finalLum / lum) else 1f
                 var rOut = (rNorm * scale).coerceIn(0f, 255f)
                 var gOut = (gNorm * scale).coerceIn(0f, 255f)
                 var bOut = (bNorm * scale).coerceIn(0f, 255f)
 
-                if (saturation != 1f) {
+                val effectiveSat = if (vibrance > 0.01f && saturation > 0.1f) {
+                    saturation + vibrance * (1f - pixelChroma * 0.55f)
+                } else {
+                    saturation
+                }
+                if (abs(effectiveSat - 1f) > 0.01f) {
                     val gray = rOut * 0.299f + gOut * 0.587f + bOut * 0.114f
-                    rOut = (gray + (rOut - gray) * saturation).coerceIn(0f, 255f)
-                    gOut = (gray + (gOut - gray) * saturation).coerceIn(0f, 255f)
-                    bOut = (gray + (bOut - gray) * saturation).coerceIn(0f, 255f)
+                    rOut = (gray + (rOut - gray) * effectiveSat).coerceIn(0f, 255f)
+                    gOut = (gray + (gOut - gray) * effectiveSat).coerceIn(0f, 255f)
+                    bOut = (gray + (bOut - gray) * effectiveSat).coerceIn(0f, 255f)
+                }
+
+                if (abs(warmTint) > 0.1f) {
+                    val hiWeight = ((rOut * 0.3f + gOut * 0.59f + bOut * 0.11f) / 255f).coerceIn(0.15f, 1f)
+                    rOut = (rOut + warmTint * 0.4f * hiWeight).coerceIn(0f, 255f)
+                    bOut = (bOut - warmTint * 0.9f * hiWeight).coerceIn(0f, 255f)
                 }
 
                 pixels[idx] = (0xFF shl 24) or
@@ -1974,14 +2289,20 @@ object ImageProcessor {
 
         // 4. Crisp 3x3 unsharp mask on luminance
         if (sharpenAmount > 0.05f) {
-            unsharpMaskPixels(pixels, w, h, sharpenAmount)
+            unsharpMaskPixels(pixels, w, h, sharpenAmount, noiseGate = 8)
         }
     }
 
     /**
      * Fast 3-row sliding unsharp mask on luminance, preserving color ratios while crisping text edges.
      */
-    internal fun unsharpMaskPixels(pixels: IntArray, w: Int, h: Int, amount: Float = 0.85f) {
+    internal fun unsharpMaskPixels(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        amount: Float = 0.85f,
+        noiseGate: Int = 10
+    ) {
         if (w < 3 || h < 3) return
         val luma = IntArray(w * h)
         for (i in pixels.indices) {
@@ -2000,8 +2321,7 @@ object ImageProcessor {
                         luma[idx + w - 1] + luma[idx + w] + luma[idx + w + 1]
                     ) / 9
                 val diff = c - avg
-                // Strong noise gate: skip JPEG compression noise & flat paper texture (|diff| < 10)
-                if (abs(diff) < 10) continue
+                if (abs(diff) < noiseGate) continue
                 val delta = (diff * amount).roundToInt()
                 val p = pixels[idx]
                 val r = (((p shr 16) and 0xFF) + delta).coerceIn(0, 255)
@@ -2018,7 +2338,14 @@ object ImageProcessor {
      * so small text & Vietnamese diacritics stay crisp with open inner loops ('e','a','o'),
      * blank margins stay spotless 255 white, and solid dark headers never turn hollow.
      */
-    internal fun applyAdaptiveBwPixels(pixels: IntArray, w: Int, h: Int) {
+    internal fun applyAdaptiveBwPixels(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        kSauvola: Float = 0.24f,
+        thresholdShift: Float = 0f,
+        blackLevel: Int = 10
+    ) {
         if (w < 4 || h < 4) return
         val iw = w + 1
         val integral = LongArray(iw * (h + 1))
@@ -2044,7 +2371,6 @@ object ImageProcessor {
 
         // Compact window (~14..24px radius) so individual character loops stay cleanly separated
         val rad = max(7, min(w, h) / 96).coerceAtMost(24)
-        val kSauvola = 0.24f
         for (y in 0 until h) {
             val y1 = max(0, y - rad)
             val y2 = min(h - 1, y + rad)
@@ -2069,18 +2395,23 @@ object ImageProcessor {
 
                 val out = when {
                     // Blank low-variance bright paper margin -> pure white (zero pepper noise)
-                    localMean >= 218f && stdDev < 18f && v >= 165f -> 255
+                    localMean >= (218f + thresholdShift * 0.45f).coerceIn(155f, 245f) &&
+                        stdDev < 18f &&
+                        v >= (165f + thresholdShift * 0.55f).coerceIn(105f, 225f) -> 255
                     // Solid uniform dark banner/logo -> keep solid black (no hollow center)
-                    localMean < 78f && stdDev < 24f && v < 95f -> 10
+                    localMean < (78f + thresholdShift * 0.35f).coerceIn(35f, 130f) &&
+                        stdDev < 24f &&
+                        v < (95f + thresholdShift * 0.35f).coerceIn(50f, 155f) -> blackLevel
                     else -> {
                         // Classic Sauvola threshold: preserves inner white holes inside 'e','a','o' & accents
-                        val sauvola = (localMean * (1f + kSauvola * (stdDev / 128f - 1f))).coerceIn(55f, 205f)
+                        val rawSauvola = localMean * (1f + kSauvola * (stdDev / 128f - 1f))
+                        val sauvola = (rawSauvola + thresholdShift).coerceIn(35f, 228f)
                         when {
                             v >= sauvola + 7f -> 255
-                            v <= sauvola - 7f -> 10
+                            v <= sauvola - 7f -> blackLevel
                             else -> {
                                 val t = (v - (sauvola - 7f)) / 14f
-                                (10f + t * 245f).roundToInt().coerceIn(10, 255)
+                                (blackLevel + t * (255 - blackLevel)).roundToInt().coerceIn(blackLevel, 255)
                             }
                         }
                     }

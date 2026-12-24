@@ -223,14 +223,17 @@ private fun BhtScannerApp(repo: ScannerRepository) {
                             }
                         },
                         onCancel = { pop() },
-                        onSave = { procPath, origPath, filter, brightness, contrast ->
+                        onSave = { procPath, origPath, filter, brightness, contrast, saturation, sharpness, warmth ->
                             batchProcessedPages.add(
                                 ScannedPage(
                                     originalPath = origPath,
                                     processedPath = procPath,
                                     filter = filter,
                                     brightness = brightness,
-                                    contrast = contrast
+                                    contrast = contrast,
+                                    saturation = saturation,
+                                    sharpness = sharpness,
+                                    warmth = warmth
                                 )
                             )
                             if (batchIndex + 1 < batchRawPaths.size) {
@@ -302,9 +305,12 @@ private fun BhtScannerApp(repo: ScannerRepository) {
                     initialFilter = screen.page.filter,
                     initialBrightness = screen.page.brightness,
                     initialContrast = screen.page.contrast,
+                    initialSaturation = screen.page.saturation,
+                    initialSharpness = screen.page.sharpness,
+                    initialWarmth = screen.page.warmth,
                     stepLabel = "Chỉnh sửa trang",
                     onCancel = { pop() },
-                    onSave = { procPath, origPath, filter, brightness, contrast ->
+                    onSave = { procPath, origPath, filter, brightness, contrast, saturation, sharpness, warmth ->
                         repo.updatePage(
                             screen.docId,
                             screen.page.copy(
@@ -312,7 +318,10 @@ private fun BhtScannerApp(repo: ScannerRepository) {
                                 processedPath = procPath,
                                 filter = filter,
                                 brightness = brightness,
-                                contrast = contrast
+                                contrast = contrast,
+                                saturation = saturation,
+                                sharpness = sharpness,
+                                warmth = warmth
                             )
                         )
                         pop()

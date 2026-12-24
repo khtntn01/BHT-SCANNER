@@ -4,11 +4,17 @@ import java.util.UUID
 
 enum class ScanFilter(val label: String, val shortLabel: String) {
     ORIGINAL("Ảnh gốc", "Gốc"),
-    MAGIC_COLOR("Sáng rõ (Magic)", "Sáng rõ"),
+    MAGIC_COLOR("Sáng rõ HD", "Sáng rõ"),
+    VIVID_COLOR("Màu rực rỡ", "Rực rỡ"),
+    SOFT_TONE("Dịu mắt", "Dịu mắt"),
+    WHITEBOARD("Bảng trắng", "Bảng trắng"),
     BLACK_WHITE("Trắng đen", "Đen trắng"),
-    GRAYSCALE("Thang xám", "Xám"),
-    SHARP_ECO("Tiết kiệm mực", "Sắc nét"),
-    INVERT("Đảo màu", "Đảo màu")
+    HIGH_CONTRAST_BW("B&W Đậm nét", "B&W Đậm"),
+    GRAYSCALE("Thang xám HD", "Xám"),
+    SHARP_ECO("Tiết kiệm mực", "Tiết kiệm"),
+    WARM_SEPIA("Giấy cổ ấm", "Giấy ấm"),
+    INVERT("Đảo màu", "Đảo màu"),
+    CUSTOM("Tùy chỉnh", "Tùy chỉnh")
 }
 
 enum class ScanMode(val label: String, val hint: String) {
@@ -37,8 +43,11 @@ data class ScannedPage(
     val originalPath: String,
     val processedPath: String,
     val filter: ScanFilter = ScanFilter.MAGIC_COLOR,
-    val brightness: Float = 0f,     // -100..100
-    val contrast: Float = 1f,       // 0.5..2.0
+    val brightness: Float = 0f,     // -80..80
+    val contrast: Float = 1f,       // 0.4..2.4
+    val saturation: Float = 1f,     // 0.0..2.2
+    val sharpness: Float = 0f,      // 0.0..2.0
+    val warmth: Float = 0f,         // -50..50
     val rotationDeg: Int = 0,
     val ocrText: String = "",
     val watermarkText: String = "",

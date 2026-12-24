@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "1.2.5",
-  "notes": "Tự động tải APK & cài đặt cập nhật ngay trong app kèm kiểm tra chữ ký chống xung đột; thêm nút mở link tạo API Key; thêm tính năng Xóa Watermark & Chèn ảnh chữ ký tách nền; giao diện chụp ảnh gọn gàng hơn; AI tự phân tích độ cong trang giấy để làm phẳng chuyên nghiệp; khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen.",
-  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.5.apk"
+  "versionCode": 9,
+  "versionName": "1.2.6",
+  "notes": "Nâng cấp vượt trội chất lượng bộ lọc màu (bảo toàn bút dạ quang, con dấu đỏ, mực xanh trong khi làm trắng sạch nền giấy); bổ sung lên tới 12 hiệu ứng lọc chuyên nghiệp kèm ảnh xem trước thu nhỏ (Màu rực rỡ, Dịu mắt, Bảng trắng, B&W Đậm nét, Giấy cổ ấm, Tùy chỉnh...); chế độ Tùy chỉnh mới với 5 thanh trượt tác động mạnh & phản hồi tức thì + nút So sánh ảnh gốc.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.6.apk"
 }

@@ -707,12 +707,9 @@ fun BuyMeCoffeeScreen(
             title = { Text("Có gì mới trong v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "• Tự động tải APK trực tiếp trong app & tự mở trình cài đặt cập nhật; tự phát hiện chữ ký khác bản cũ để hướng dẫn tránh lỗi xung đột gói.\n" +
-                        "• Thêm liên kết mở nhanh trang tạo API Key Gemini / OpenAI ngay trong menu Công cụ.\n" +
-                        "• Thêm tính năng Xóa Watermark (khôi phục trang gốc sạch dấu mờ hoặc tẩy watermark in nhạt) và Chèn ảnh chữ ký (tự động tách nền trắng).\n" +
-                        "• Thu gọn tối đa thanh công cụ khi chụp ảnh (>85% màn hình sạch cho chụp), không hiển thị điểm neo vướng mắt.\n" +
-                        "• AI tự phân tích độ cong trang giấy (topBow/bottomBow/leftBow/rightBow) giúp làm phẳng chuyên nghiệp (giữ 100% nội dung gốc).\n" +
-                        "• Khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen bằng Sauvola Integral-Image sắc nét từng nét chữ."
+                    "• Nâng cấp chất lượng bộ lọc màu (bảo toàn bút dạ quang, con dấu đỏ, chữ ký) và mở rộng 12 hiệu ứng lọc có ảnh xem trước thu nhỏ trực tiếp.\n" +
+                        "• Chế độ Tùy chỉnh mới với 5 thanh trượt tác động rõ rệt theo thời gian thực (Độ sáng Gamma, Tương phản S-curve, Đậm màu, Sắc nét, Nhiệt màu) + nút So sánh gốc.\n" +
+                        "• Tự động tải & cài đặt cập nhật APK trong app, Xóa Watermark, Chèn ảnh chữ ký tách nền và AI làm phẳng trang cong giữ nguyên 100% nội dung gốc."
                 )
             },
             confirmButton = {

@@ -64,12 +64,10 @@ jobs:
           name: BHT SCANNER v${{ env.VERSION_NAME }}
           body: |
             ### BHT SCANNER v${{ env.VERSION_NAME }}
-            - Tự động tải APK trực tiếp trong ứng dụng, kiểm tra chữ ký chống xung đột và mở trình cài đặt cập nhật ngay lập tức.
-            - Thêm link mở nhanh trang tạo API Key (Gemini / OpenAI) ngay trong menu Công cụ.
-            - Tính năng Xóa Watermark (khôi phục bản sạch không watermark hoặc tẩy dấu mờ có sẵn) & Chèn ảnh chữ ký (tự động tách nền trắng).
-            - Giao diện chụp ảnh thu gọn tối giản (>85% không gian chụp), không điểm neo vướng víu khi chụp.
-            - AI tự động phân tích độ cong trang giấy (topBow/bottomBow/leftBow/rightBow) để làm phẳng chuyên nghiệp (giữ nguyên 100% nội dung gốc).
-            - Khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen bằng Sauvola Integral-Image cục bộ giữ nét chữ sắc sảo.
+            - Nâng cấp chất lượng bộ lọc màu bảo toàn màu sắc bút nhớ dòng, con dấu đỏ & chữ ký xanh (chroma-aware + vibrance) với nền giấy trắng tinh.
+            - Mở rộng lên 12 hiệu ứng lọc kèm ảnh xem trước thu nhỏ trực tiếp: Sáng rõ HD, Màu rực rỡ, Dịu mắt, Bảng trắng, Trắng đen, B&W Đậm nét, Thang xám HD, Tiết kiệm mực, Giấy cổ ấm, Đảo màu & Tùy chỉnh.
+            - Chế độ Tùy chỉnh mới gồm 5 thanh trượt tác động mạnh theo thời gian thực (Độ sáng Gamma/Exposure, Tương phản S-curve, Độ đậm màu, Độ sắc nét, Nhiệt màu) + nút So sánh ảnh gốc & Đặt lại.
+            - Tự động tải & cài đặt cập nhật APK trong app (có kiểm tra chữ ký chống xung đột gói) + các tính năng AI giữ nguyên 100% nội dung gốc.
           files: |
             BHT-SCANNER-v${{ env.VERSION_NAME }}.apk
             version.json

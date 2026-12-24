@@ -155,6 +155,9 @@ class ScannerRepository(private val context: Context) {
                                 filter = filter,
                                 brightness = p.optDouble("brightness", 0.0).toFloat(),
                                 contrast = p.optDouble("contrast", 1.0).toFloat(),
+                                saturation = p.optDouble("saturation", 1.0).toFloat(),
+                                sharpness = p.optDouble("sharpness", 0.0).toFloat(),
+                                warmth = p.optDouble("warmth", 0.0).toFloat(),
                                 rotationDeg = p.optInt("rotationDeg", 0),
                                 ocrText = p.optString("ocrText", ""),
                                 watermarkText = p.optString("watermarkText", ""),
@@ -264,6 +267,9 @@ class ScannerRepository(private val context: Context) {
                         put("filter", p.filter.name)
                         put("brightness", p.brightness.toDouble())
                         put("contrast", p.contrast.toDouble())
+                        put("saturation", p.saturation.toDouble())
+                        put("sharpness", p.sharpness.toDouble())
+                        put("warmth", p.warmth.toDouble())
                         put("rotationDeg", p.rotationDeg)
                         put("ocrText", p.ocrText)
                         put("watermarkText", p.watermarkText)

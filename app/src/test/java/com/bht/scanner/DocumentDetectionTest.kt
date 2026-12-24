@@ -454,4 +454,104 @@ class DocumentDetectionTest {
         assertTrue("Light gray watermark should be cleared to pure white (255), got $watermarkPixel", watermarkPixel == 255)
         assertTrue("Dark document text must stay crisp dark (<= 60), got $textPixel", textPixel <= 60)
     }
+
+    @Test
+    fun colorFilterPreservesHighlighterAndStampsWhileWhiteningPaper() {
+        val w = 140
+        val h = 140
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                pixels[y * w + x] = when {
+                    y in 25..40 && x in 20..110 -> rgb(245, 240, 75)   // Bright yellow highlighter (high luma + high chroma!)
+                    y in 60..80 && x in 25..55 -> rgb(215, 55, 55)     // Red official stamp
+                    y in 95..110 && x in 25..115 -> rgb(32, 32, 32)    // Crisp dark text
+                    x >= w / 2 -> rgb(145, 145, 145)                   // Heavy shadow on right margin
+                    else -> rgb(225, 224, 222)
+                }
+            }
+        }
+
+        ImageProcessor.enhanceDocumentScanPixels(
+            pixels = pixels,
+            w = w,
+            h = h,
+            saturation = 1.16f,
+            sharpenAmount = 0.85f,
+            whiteSnap = 0.78f,
+            inkBoost = 1.46f,
+            vibrance = 0.30f,
+            paperWhiteFloor = 255,
+            chromaProtect = true
+        )
+
+        val hi = pixels[32 * w + 60]
+        val hiR = (hi shr 16) and 0xFF
+        val hiB = hi and 0xFF
+        assertTrue(
+            "Yellow highlighter must NOT be bleached white; expected R - B >= 85, got ($hiR, ${((hi shr 8) and 0xFF)}, $hiB)",
+            hiR - hiB >= 85
+        )
+
+        val stamp = pixels[70 * w + 40]
+        val stR = (stamp shr 16) and 0xFF
+        val stG = (stamp shr 8) and 0xFF
+        assertTrue("Red stamp must stay vivid red (R - G >= 90), got ($stR, $stG)", stR - stG >= 90)
+
+        val shadowMargin = pixels[15 * w + 120] and 0xFF
+        assertTrue("Shadowed neutral margin must still become bright white (>= 240), got $shadowMargin", shadowMargin >= 240)
+    }
+
+    @Test
+    fun customAdjustmentsProduceStrongClearTonalAndColorImpact() {
+        val midtone = rgb(110, 125, 160) // blue-tinted ink/photo sample
+
+        val brighter = IntArray(4) { midtone }
+        ImageProcessor.applyCustomAdjustmentsPixels(brighter, 2, 2, brightness = 65f)
+        val bLuma = (((brighter[0] shr 16) and 0xFF) * 299 + ((brighter[0] shr 8) and 0xFF) * 587 + (brighter[0] and 0xFF) * 114) / 1000
+
+        val darker = IntArray(4) { midtone }
+        ImageProcessor.applyCustomAdjustmentsPixels(darker, 2, 2, brightness = -65f)
+        val dLuma = (((darker[0] shr 16) and 0xFF) * 299 + ((darker[0] shr 8) and 0xFF) * 587 + (darker[0] and 0xFF) * 114) / 1000
+
+        assertTrue("Brightness +65 vs -65 must create large tonal swing (>= 110 luma diff), got $bLuma vs $dLuma", bLuma - dLuma >= 110)
+
+        val mono = IntArray(4) { rgb(180, 90, 90) }
+        ImageProcessor.applyCustomAdjustmentsPixels(mono, 2, 2, saturation = 0f)
+        val mr = (mono[0] shr 16) and 0xFF
+        val mg = (mono[0] shr 8) and 0xFF
+        assertTrue("Saturation 0 must desaturate evenly (|R-G| <= 2), got $mr vs $mg", abs(mr - mg) <= 2)
+
+        val warm = IntArray(4) { rgb(210, 210, 210) }
+        ImageProcessor.applyCustomAdjustmentsPixels(warm, 2, 2, warmth = 45f)
+        val wr = (warm[0] shr 16) and 0xFF
+        val wb = warm[0] and 0xFF
+        assertTrue("Warmth +45 must clearly shift paper warmer (R - B >= 35), got $wr vs $wb", wr - wb >= 35)
+    }
+
+    @Test
+    fun bwBrightnessControlRescuesFaintTextOrCleansBackground() {
+        val w = 120
+        val h = 120
+        val faintStroke = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Pale gray handwriting/pencil (155) on 205 paper (diff = 50, slightly tricky on high brightness)
+                faintStroke[y * w + x] = if (x in 55..62 && y in 30..90) rgb(155, 155, 155) else rgb(208, 208, 208)
+            }
+        }
+
+        val darkBias = faintStroke.copyOf()
+        // Negative brightness (-65) -> positive thresholdShift (+38f) picks up faint strokes as black
+        ImageProcessor.applyAdaptiveBwPixels(darkBias, w, h, kSauvola = 0.24f, thresholdShift = 38f, blackLevel = 10)
+        val rescuedPixel = darkBias[60 * w + 58] and 0xFF
+
+        val lightBias = faintStroke.copyOf()
+        // Positive brightness (+65) -> negative thresholdShift (-38f) drops pale smudge to pure white
+        ImageProcessor.applyAdaptiveBwPixels(lightBias, w, h, kSauvola = 0.24f, thresholdShift = -38f, blackLevel = 10)
+        val cleanedPixel = lightBias[60 * w + 58] and 0xFF
+
+        assertTrue("Negative brightness threshold should rescue faint stroke to black (<= 20), got $rescuedPixel", rescuedPixel <= 20)
+        assertTrue("Positive brightness threshold should clear faint stroke to white (255), got $cleanedPixel", cleanedPixel == 255)
+    }
 }
