@@ -145,22 +145,12 @@ object ImageProcessor {
             }
         }
 
-        // Stage A1: Paper Whiteness / Neutrality segmentation (immune to colored wood desks & edge touching)
-        val whiteness = IntArray(n)
-        for (i in 0 until n) {
-            val r = rSm[i]
-            val g = gSm[i]
-            val b = bSm[i]
-            val maxC = max(r, max(g, b))
-            val minC = min(r, min(g, b))
-            whiteness[i] = (lSm[i] - ((maxC - minC) * 65) / 100).coerceIn(0, 255)
-        }
-        val candidates = ArrayList<Pair<List<NormPt>, String>>(3)
+        val candidates = ArrayList<Pair<List<NormPt>, String>>(6)
 
-        fun tryMaskCandidate(maskRaw: BooleanArray, label: String) {
+        fun tryMaskCandidate(maskRaw: BooleanArray, label: String, alreadyCenterOnly: Boolean = false) {
             val holed = fillInteriorHoles(maskRaw, w, h)
             val closed = morphClose5x5(holed, w, h)
-            val blob = extractMainCenterComponent(closed, w, h) ?: return
+            val blob = if (alreadyCenterOnly) closed else (extractMainCenterComponent(closed, w, h) ?: return)
             val roughCorners = findQuadFromBlobConvexHull(blob, w, h) ?: findRoughCornersOnMask(blob, w, h) ?: return
             val orderedRough = orderQuadClockwise(roughCorners)
             val refined = refineQuadWithSobelAndRansac(orderedRough, gx, gy, gMag, lSm, w, h)
@@ -176,6 +166,62 @@ object ImageProcessor {
             }
         }
 
+        // Stage A0: Center-Seeded Region Growing with Edge-Barrier (most accurate on real messy desks!)
+        val centerSamplesR = ArrayList<Int>(256)
+        val centerSamplesG = ArrayList<Int>(256)
+        val centerSamplesB = ArrayList<Int>(256)
+        val centerSamplesL = ArrayList<Int>(256)
+        val cX0 = (w * 0.34f).toInt()
+        val cX1 = (w * 0.66f).toInt()
+        val cY0 = (h * 0.34f).toInt()
+        val cY1 = (h * 0.66f).toInt()
+        val centerIdxList = ArrayList<Int>(1024)
+        for (y in cY0 until cY1 step 2) {
+            for (x in cX0 until cX1 step 2) {
+                centerIdxList.add(y * w + x)
+            }
+        }
+        // Take upper-brightest 75% pixels inside center box to estimate true paper tone (ignoring dark text ink)
+        val sortedCenterByL = centerIdxList.sortedBy { lSm[it] }
+        val paperSubset = if (sortedCenterByL.size > 16) {
+            sortedCenterByL.subList((sortedCenterByL.size * 0.45f).toInt(), (sortedCenterByL.size * 0.92f).toInt())
+        } else sortedCenterByL
+        for (idx in paperSubset) {
+            centerSamplesR.add(rSm[idx])
+            centerSamplesG.add(gSm[idx])
+            centerSamplesB.add(bSm[idx])
+            centerSamplesL.add(lSm[idx])
+        }
+        val seedR = if (centerSamplesR.isNotEmpty()) centerSamplesR.sorted()[centerSamplesR.size / 2] else 220
+        val seedG = if (centerSamplesG.isNotEmpty()) centerSamplesG.sorted()[centerSamplesG.size / 2] else 220
+        val seedB = if (centerSamplesB.isNotEmpty()) centerSamplesB.sorted()[centerSamplesB.size / 2] else 220
+        val seedL = if (centerSamplesL.isNotEmpty()) centerSamplesL.sorted()[centerSamplesL.size / 2] else 220
+
+        val seedDiff = IntArray(n)
+        for (i in 0 until n) {
+            val dl = abs(lSm[i] - seedL)
+            val dc = (abs(rSm[i] - seedR) + abs(gSm[i] - seedG) + abs(bSm[i] - seedB)) / 3
+            seedDiff[i] = (dl + (dc * 8) / 10).coerceIn(0, 255)
+        }
+
+        // Try 3 adaptive tolerances with gradient edge-wall guard so white paper on light desk won't leak
+        for (tol in intArrayOf(28, 44, 62)) {
+            val grown = growCenterPaperRegion(seedDiff, gMag, w, h, tol = tol, edgeBarrier = 36f)
+            if (grown != null) {
+                tryMaskCandidate(grown, "Tự nhận diện trang giấy", alreadyCenterOnly = true)
+            }
+        }
+
+        // Stage A1: Paper Whiteness / Neutrality segmentation (immune to colored wood desks & edge touching)
+        val whiteness = IntArray(n)
+        for (i in 0 until n) {
+            val r = rSm[i]
+            val g = gSm[i]
+            val b = bSm[i]
+            val maxC = max(r, max(g, b))
+            val minC = min(r, min(g, b))
+            whiteness[i] = (lSm[i] - ((maxC - minC) * 65) / 100).coerceIn(0, 255)
+        }
         val otsuWhite = computeOtsuThreshold(whiteness)
         var whiteCnt = 0
         for (v in whiteness) if (v >= otsuWhite) whiteCnt++
@@ -222,7 +268,7 @@ object ImageProcessor {
         }
 
         val bestPair = candidates.maxByOrNull { (quad, _) ->
-            scoreQuadEdgeAlignment(quad, gx, gy, gMag, lSm, w, h)
+            scoreQuadEdgeAlignment(quad, gx, gy, gMag, lSm, rSm, gSm, bSm, seedL, seedR, seedG, seedB, w, h)
         }
 
         val detected = bestPair != null
@@ -231,6 +277,61 @@ object ImageProcessor {
             detected = detected,
             sourceLabel = bestPair?.second ?: "Khung mặc định"
         )
+    }
+
+    private fun growCenterPaperRegion(
+        seedDiff: IntArray,
+        gMag: FloatArray,
+        w: Int,
+        h: Int,
+        tol: Int,
+        edgeBarrier: Float
+    ): BooleanArray? {
+        val n = w * h
+        val visited = BooleanArray(n)
+        val queue = IntArray(n)
+        var head = 0
+        var tail = 0
+
+        val x0 = (w * 0.38f).toInt()
+        val x1 = (w * 0.62f).toInt()
+        val y0 = (h * 0.38f).toInt()
+        val y1 = (h * 0.62f).toInt()
+        for (y in y0 until y1 step 2) {
+            for (x in x0 until x1 step 2) {
+                val idx = y * w + x
+                if (seedDiff[idx] <= min(tol, 24) && !visited[idx]) {
+                    visited[idx] = true
+                    queue[tail++] = idx
+                }
+            }
+        }
+        if (tail == 0) return null
+
+        var area = 0
+        var borderHits = 0
+        while (head < tail) {
+            val idx = queue[head++]
+            area++
+            val x = idx % w
+            val y = idx / w
+            if (x <= 1 || x >= w - 2 || y <= 1 || y >= h - 2) borderHits++
+
+            fun tryVisit(ni: Int) {
+                if (!visited[ni] && seedDiff[ni] <= tol && gMag[ni] < edgeBarrier) {
+                    visited[ni] = true
+                    queue[tail++] = ni
+                }
+            }
+            if (x > 0) tryVisit(idx - 1)
+            if (x < w - 1) tryVisit(idx + 1)
+            if (y > 0) tryVisit(idx - w)
+            if (y < h - 1) tryVisit(idx + w)
+        }
+
+        val ratio = area.toFloat() / n.toFloat()
+        val borderRatio = borderHits.toFloat() / max(1, area).toFloat()
+        return if (ratio in 0.12f..0.92f && borderRatio < 0.38f) visited else null
     }
 
     /**
@@ -520,11 +621,21 @@ object ImageProcessor {
         gy: FloatArray,
         gMag: FloatArray,
         lSm: IntArray,
+        rSm: IntArray,
+        gSm: IntArray,
+        bSm: IntArray,
+        seedL: Int,
+        seedR: Int,
+        seedG: Int,
+        seedB: Int,
         w: Int,
         h: Int
     ): Float {
-        var total = 0f
+        var totalRegionScore = 0f
+        var totalEdgeScore = 0f
+        var exteriorPaperLeak = 0
         var count = 0
+
         for (side in 0 until 4) {
             val a = NormPt(normQuad[side].x * w, normQuad[side].y * h)
             val b = NormPt(normQuad[(side + 1) % 4].x * w, normQuad[(side + 1) % 4].y * h)
@@ -535,34 +646,68 @@ object ImageProcessor {
             val ty = (b.y - a.y) / len
             val nx = ty
             val ny = -tx
+
             for (s in 2..18) {
                 val t = s / 20f
                 val sx = (a.x + (b.x - a.x) * t).roundToInt()
                 val sy = (a.y + (b.y - a.y) * t).roundToInt()
-                var bestLocal = 0f
+
+                // Wide outside vs inside samples (6px, 10px) so thin inner table lines have ~0 contrast!
+                var outL = 0f; var outR = 0f; var outG = 0f; var outB = 0f; var outCnt = 0
+                var inL = 0f; var inR = 0f; var inG = 0f; var inB = 0f; var inCnt = 0
+                for (dist in intArrayOf(6, 10)) {
+                    val ox = (sx + nx * dist).roundToInt()
+                    val oy = (sy + ny * dist).roundToInt()
+                    if (ox in 0 until w && oy in 0 until h) {
+                        val oi = oy * w + ox
+                        outL += lSm[oi]; outR += rSm[oi]; outG += gSm[oi]; outB += bSm[oi]
+                        outCnt++
+                    }
+                    val ix = (sx - nx * dist).roundToInt()
+                    val iy = (sy - ny * dist).roundToInt()
+                    if (ix in 0 until w && iy in 0 until h) {
+                        val ii = iy * w + ix
+                        inL += lSm[ii]; inR += rSm[ii]; inG += gSm[ii]; inB += bSm[ii]
+                        inCnt++
+                    }
+                }
+
+                var regionContrast = 0f
+                if (outCnt > 0 && inCnt > 0) {
+                    outL /= outCnt; outR /= outCnt; outG /= outCnt; outB /= outCnt
+                    inL /= inCnt; inR /= inCnt; inG /= inCnt; inB /= inCnt
+                    val dl = abs(inL - outL)
+                    val dc = (abs(inR - outR) + abs(inG - outG) + abs(inB - outB)) / 3f
+                    regionContrast = dl + dc * 0.7f
+
+                    // Penalize candidate boxes whose exterior is STILL the exact same paper color as seed!
+                    val outSeedDiff = abs(outL - seedL) + (abs(outR - seedR) + abs(outG - seedG) + abs(outB - seedB)) / 3f
+                    if (outSeedDiff < 18f) exteriorPaperLeak++
+                }
+
+                var bestEdge = 0f
                 for (d in -3..3) {
                     val px = (sx + nx * d).roundToInt()
                     val py = (sy + ny * d).roundToInt()
-                    if (px in 4 until w - 4 && py in 4 until h - 4) {
+                    if (px in 2 until w - 2 && py in 2 until h - 2) {
                         val idx = py * w + px
                         val align = abs(gx[idx] * nx + gy[idx] * ny)
-                        val ox = (px + nx * 4).roundToInt().coerceIn(0, w - 1)
-                        val oy = (py + ny * 4).roundToInt().coerceIn(0, h - 1)
-                        val ix = (px - nx * 4).roundToInt().coerceIn(0, w - 1)
-                        val iy = (py - ny * 4).roundToInt().coerceIn(0, h - 1)
-                        // True paper border separates background outside from paper inside (unlike inner text lines)
-                        val regionContrast = abs(lSm[iy * w + ix] - lSm[oy * w + ox]).toFloat()
-                        val score = align * 0.6f + regionContrast * 1.4f
-                        if (score > bestLocal && gMag[idx] > 14f) bestLocal = score
+                        if (align > bestEdge && gMag[idx] > 14f) bestEdge = align
                     }
                 }
-                total += bestLocal
+
+                totalRegionScore += regionContrast
+                totalEdgeScore += bestEdge.coerceAtMost(140f) // Cap huge dark table line spikes
                 count++
             }
         }
-        val avgEdge = if (count > 0) total / count else 0f
-        val areaBonus = 1f + 0.25f * polygonArea(normQuad)
-        return avgEdge * areaBonus
+        if (count == 0) return 0f
+        val avgRegion = totalRegionScore / count
+        val avgEdge = totalEdgeScore / count
+        val leakRatio = exteriorPaperLeak.toFloat() / count.toFloat()
+        val areaBonus = 1f + 0.35f * polygonArea(normQuad)
+        val leakPenalty = (1f - leakRatio * 0.75f).coerceAtLeast(0.15f)
+        return (avgRegion * 2.2f + avgEdge * 0.45f) * areaBonus * leakPenalty
     }
 
     private fun findRoughCornersOnMask(mask: BooleanArray, w: Int, h: Int): List<NormPt>? {
@@ -878,12 +1023,24 @@ object ImageProcessor {
         }
         if (abs(signs) != 4) return false
 
-        // Check minimum edge lengths (>= 18% of frame)
+        // Check minimum edge lengths (>= 18% of frame) and reasonable interior angles (45°..135°)
         for (i in 0 until 4) {
-            val p0 = pts[i]
-            val p1 = pts[(i + 1) % 4]
-            if (hypot(p1.x - p0.x, p1.y - p0.y) < 0.18f) return false
+            val prev = pts[(i + 3) % 4]
+            val curr = pts[i]
+            val next = pts[(i + 1) % 4]
+            val ux = prev.x - curr.x
+            val uy = prev.y - curr.y
+            val vx = next.x - curr.x
+            val vy = next.y - curr.y
+            val lenU = hypot(ux, uy)
+            val lenV = hypot(vx, vy)
+            if (lenV < 0.18f || lenU < 0.18f) return false
+            val cosAngle = (ux * vx + uy * vy) / (lenU * lenV)
+            if (abs(cosAngle) > 0.72f) return false
         }
+        val d1 = hypot(pts[2].x - pts[0].x, pts[2].y - pts[0].y)
+        val d2 = hypot(pts[3].x - pts[1].x, pts[3].y - pts[1].y)
+        if (min(d1, d2) / max(d1, d2).coerceAtLeast(1e-3f) < 0.50f) return false
         return true
     }
 
@@ -1076,10 +1233,11 @@ object ImageProcessor {
     }
 
     /**
-     * Applies 4-point perspective warp crop using normalized coordinates [0..1]:
+     * Applies 4-point perspective warp crop with natural aspect preservation,
+     * followed by automatic internal wave/curl flattening for bent book pages or sheets.
      * corners order: topLeft, topRight, bottomRight, bottomLeft.
      */
-    fun perspectiveCrop(source: Bitmap, corners: List<PointF>): Bitmap {
+    fun perspectiveCrop(source: Bitmap, corners: List<PointF>, flattenCurve: Boolean = true): Bitmap {
         if (corners.size != 4) return source
         val tl = PointF(corners[0].x * source.width, corners[0].y * source.height)
         val tr = PointF(corners[1].x * source.width, corners[1].y * source.height)
@@ -1091,8 +1249,21 @@ object ImageProcessor {
         val heightLeft = hypot(bl.x - tl.x, bl.y - tl.y)
         val heightRight = hypot(br.x - tr.x, br.y - tr.y)
 
-        val dstWidth = max(widthTop, widthBottom).roundToInt().coerceIn(100, 2600)
-        val dstHeight = max(heightLeft, heightRight).roundToInt().coerceIn(100, 3200)
+        val maxW = max(widthTop, widthBottom)
+        val maxH = max(heightLeft, heightRight)
+        val avgW = (widthTop + widthBottom) * 0.5f
+        val avgH = (heightLeft + heightRight) * 0.5f
+        val aspect = (avgW / avgH.coerceAtLeast(1f)).coerceIn(0.35f, 3.0f)
+
+        val (dstWidth, dstHeight) = if (aspect >= 1f) {
+            val wOut = maxW.roundToInt().coerceIn(120, 2800)
+            val hOut = (wOut / aspect).roundToInt().coerceIn(120, 2800)
+            wOut to hOut
+        } else {
+            val hOut = maxH.roundToInt().coerceIn(120, 3200)
+            val wOut = (hOut * aspect).roundToInt().coerceIn(120, 2600)
+            wOut to hOut
+        }
 
         val srcPoints = floatArrayOf(
             tl.x, tl.y,
@@ -1116,7 +1287,143 @@ object ImageProcessor {
         canvas.drawColor(Color.WHITE)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(source, matrix, paint)
-        return output
+
+        return if (flattenCurve) {
+            val flattened = flattenPageWaveMesh(output)
+            if (flattened !== output) output.recycle()
+            flattened
+        } else output
+    }
+
+    /**
+     * Flattens curved/arched book pages or wavy bent paper rows using column-wise ink-profile
+     * cross-correlation + quadratic wave fit + hardware-accelerated Canvas.drawBitmapMesh.
+     */
+    fun flattenPageWaveMesh(source: Bitmap): Bitmap {
+        return runCatching {
+            val targetW = 320
+            val scale = (targetW.toFloat() / source.width).coerceAtMost(1f)
+            val sw = (source.width * scale).roundToInt().coerceAtLeast(64)
+            val sh = (source.height * scale).roundToInt().coerceAtLeast(64)
+            val small = if (scale < 1f) Bitmap.createScaledBitmap(source, sw, sh, true) else source
+            val pixels = IntArray(sw * sh)
+            small.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+            if (small !== source) small.recycle()
+
+            val cols = 16
+            val normWave = estimateColumnWaveShifts(pixels, sw, sh, cols) ?: return@runCatching source
+            val maxShiftPx = normWave.maxOf { abs(it) } * source.height
+            if (maxShiftPx < 4.5f) return@runCatching source
+
+            val rowsMesh = 8
+            val verts = FloatArray((cols + 1) * (rowsMesh + 1) * 2)
+            val wF = source.width.toFloat()
+            val hF = source.height.toFloat()
+            var ptr = 0
+            for (r in 0..rowsMesh) {
+                val v = r.toFloat() / rowsMesh
+                // Taper slightly at extreme top/bottom edges while straightening interior text lines cleanly
+                val edgeWeight = 1f - 0.15f * (2f * v - 1f) * (2f * v - 1f)
+                for (c in 0..cols) {
+                    val u = c.toFloat() / cols
+                    val shiftY = normWave[c] * hF * edgeWeight
+                    verts[ptr++] = u * wF
+                    verts[ptr++] = (v * hF + shiftY).coerceIn(-hF * 0.08f, hF * 1.08f)
+                }
+            }
+
+            val flatOut = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(flatOut)
+            canvas.drawColor(Color.WHITE)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmapMesh(source, cols, rowsMesh, verts, 0, null, 0, paint)
+            flatOut
+        }.getOrDefault(source)
+    }
+
+    /**
+     * Measures smooth normalized vertical curvature (positive/negative Y shift per column 0..cols)
+     * across text strips so curved book pages/bent paper can be flattened straight.
+     */
+    internal fun estimateColumnWaveShifts(pixels: IntArray, w: Int, h: Int, cols: Int = 16): FloatArray? {
+        if (w < cols * 4 || h < 48) return null
+        val y0 = (h * 0.10f).toInt()
+        val y1 = (h * 0.90f).toInt()
+        val profH = y1 - y0
+        if (profH < 24) return null
+
+        // Compute dark-ink vertical profiles for each strip
+        val stripProfiles = Array(cols) { FloatArray(profH) }
+        val stripW = (w * 0.84f / cols).toInt().coerceAtLeast(3)
+        val xStart = (w * 0.08f).toInt()
+
+        for (c in 0 until cols) {
+            val sx0 = xStart + c * stripW
+            val sx1 = min(w - 1, sx0 + stripW)
+            var sumMean = 0f
+            val prof = stripProfiles[c]
+            for (py in 0 until profH) {
+                val row = (y0 + py) * w
+                var ink = 0f
+                for (x in sx0 until sx1) {
+                    val p = pixels[row + x]
+                    val l = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+                    ink += (255 - l).coerceAtLeast(0)
+                }
+                val valF = ink / max(1, sx1 - sx0)
+                prof[py] = valF
+                sumMean += valF
+            }
+            val mean = sumMean / profH
+            var energy = 0f
+            for (py in 0 until profH) {
+                prof[py] = (prof[py] - mean).coerceAtLeast(0f)
+                energy += prof[py] * prof[py]
+            }
+            if (energy < 1e-2f) return null
+        }
+
+        // Track relative vertical shifts between adjacent strips
+        val maxLag = max(6, (h * 0.055f).toInt())
+        val rawY = FloatArray(cols)
+        for (c in 1 until cols) {
+            val prev = stripProfiles[c - 1]
+            val curr = stripProfiles[c]
+            var bestLag = 0
+            var bestCorr = -1.0
+            for (lag in -maxLag..maxLag) {
+                var corr = 0.0
+                for (py in maxLag until profH - maxLag) {
+                    corr += prev[py] * curr[py - lag]
+                }
+                if (corr > bestCorr) {
+                    bestCorr = corr
+                    bestLag = lag
+                }
+            }
+            rawY[c] = rawY[c - 1] + bestLag
+        }
+
+        // Remove linear slope (keep ONLY curved bow/wave, not overall linear rotation)
+        val firstY = rawY[0]
+        val lastY = rawY[cols - 1]
+        val curved = FloatArray(cols)
+        for (c in 0 until cols) {
+            val linear = firstY + (lastY - firstY) * (c.toFloat() / (cols - 1))
+            curved[c] = rawY[c] - linear
+        }
+
+        // Smooth & fit to (cols + 1) mesh boundary nodes
+        val smooth = FloatArray(cols + 1)
+        for (c in 0..cols) {
+            val idx = c.coerceIn(0, cols - 1)
+            val prev = curved[(idx - 1).coerceAtLeast(0)]
+            val next = curved[(idx + 1).coerceAtMost(cols - 1)]
+            // Negative sign shifts source sampling coordinate to counter-warp the curve back to flat!
+            smooth[c] = -((prev + curved[idx] * 2f + next) / 4f) / h.toFloat()
+        }
+        val peak = smooth.maxOf { abs(it) }
+        return if (peak * h >= 1.5f && peak < 0.07f) smooth else null
     }
 
     /**
@@ -1153,14 +1460,22 @@ object ImageProcessor {
                     pixels = pixels,
                     w = w,
                     h = h,
-                    saturation = 1.24f,
-                    sharpenAmount = 0.85f,
-                    whiteSnap = 0.83f,
-                    inkBoost = 1.32f
+                    saturation = 1.28f,
+                    sharpenAmount = 0.80f,
+                    whiteSnap = 0.78f,
+                    inkBoost = 1.48f
                 )
             }
             ScanFilter.BLACK_WHITE -> {
-                unsharpMaskPixels(pixels, w, h, amount = 0.90f)
+                enhanceDocumentScanPixels(
+                    pixels = pixels,
+                    w = w,
+                    h = h,
+                    saturation = 0f,
+                    sharpenAmount = 0.85f,
+                    whiteSnap = 0.78f,
+                    inkBoost = 1.45f
+                )
                 applyAdaptiveBwPixels(pixels, w, h)
             }
             ScanFilter.GRAYSCALE -> {
@@ -1169,9 +1484,9 @@ object ImageProcessor {
                     w = w,
                     h = h,
                     saturation = 0f,
-                    sharpenAmount = 0.80f,
-                    whiteSnap = 0.84f,
-                    inkBoost = 1.30f
+                    sharpenAmount = 0.75f,
+                    whiteSnap = 0.80f,
+                    inkBoost = 1.42f
                 )
             }
             ScanFilter.SHARP_ECO -> {
@@ -1180,9 +1495,9 @@ object ImageProcessor {
                     w = w,
                     h = h,
                     saturation = 0.45f,
-                    sharpenAmount = 1.05f,
-                    whiteSnap = 0.78f,
-                    inkBoost = 1.45f
+                    sharpenAmount = 0.95f,
+                    whiteSnap = 0.74f,
+                    inkBoost = 1.60f
                 )
             }
             ScanFilter.INVERT -> {
@@ -1269,7 +1584,7 @@ object ImageProcessor {
                     }
                     y += stepY
                 }
-                val target = (cnt * 0.85f).toInt().coerceAtLeast(1)
+                val target = (cnt * 0.92f).toInt().coerceAtLeast(1)
                 fun pct(hist: IntArray): Float {
                     var acc = 0
                     for (v in 0..255) {
@@ -1372,17 +1687,20 @@ object ImageProcessor {
 
                 val lum = (rNorm * 0.299f + gNorm * 0.587f + bNorm * 0.114f) / 255f
                 val targetLum = if (lum >= whiteSnap) {
-                    // Clean paper highlight roll-off to pure white (removes residual grain)
-                    val t = (lum - whiteSnap) / (1f - whiteSnap).coerceAtLeast(0.05f)
-                    whiteSnap + (1f - whiteSnap) * (1f - (1f - t) * (1f - t))
+                    // Clean paper highlight snap to pure flat white (removes residual grain & wrinkles)
+                    val t = ((lum - whiteSnap) / (1f - whiteSnap).coerceAtLeast(0.05f)).coerceIn(0f, 1f)
+                    val smooth = t * t * (3f - 2f * t)
+                    whiteSnap + (1f - whiteSnap) * (0.65f + 0.35f * smooth).coerceAtMost(1f)
                 } else {
-                    // Deepen ink & text strokes without crushing mid-tones
-                    val norm = lum / whiteSnap
-                    val boosted = Math.pow(norm.toDouble(), inkBoost.toDouble()).toFloat() * whiteSnap
-                    boosted
+                    // Crisp S-curve ink darkening (lifts faint shadows while deepening thin pen/printed text)
+                    val norm = (lum / whiteSnap).coerceIn(0f, 1f)
+                    val boosted = Math.pow(norm.toDouble(), inkBoost.toDouble()).toFloat()
+                    (boosted * whiteSnap).coerceIn(0f, 1f)
                 }
 
-                val scale = if (lum > 0.01f) (targetLum / lum) else 1f
+                // Force near-white background pixels (> 228/255) to spotless 255 white
+                val finalLum = if (targetLum > 0.89f) 1f else targetLum
+                val scale = if (lum > 0.01f) (finalLum / lum) else 1f
                 var rOut = (rNorm * scale).coerceIn(0f, 255f)
                 var gOut = (gNorm * scale).coerceIn(0f, 255f)
                 var bOut = (bNorm * scale).coerceIn(0f, 255f)
@@ -1429,8 +1747,8 @@ object ImageProcessor {
                         luma[idx + w - 1] + luma[idx + w] + luma[idx + w + 1]
                     ) / 9
                 val diff = c - avg
-                // Noise gate: skip tiny sensor grain (|diff| < 3)
-                if (abs(diff) < 3) continue
+                // Strong noise gate: skip JPEG compression noise & flat paper texture (|diff| < 10)
+                if (abs(diff) < 10) continue
                 val delta = (diff * amount).roundToInt()
                 val p = pixels[idx]
                 val r = (((p shr 16) and 0xFF) + delta).coerceIn(0, 255)
@@ -1478,17 +1796,23 @@ object ImageProcessor {
                     integral[(y2 + 1) * iw + x1] +
                     integral[y1 * iw + x1]
                 val localMean = sum / area
-                // Threshold at 87% of local brightness; clamp floor so large solid black blocks stay black
-                val thresh = (localMean * 0.87f).coerceAtLeast(52f)
                 val v = luma[pRow + x].toFloat()
 
-                // Soft 12-level anti-alias ramp around threshold for crisp non-jagged fonts
+                // 1) Flat blank white margin guard (prevents pepper dust speckles on clean white regions)
+                // 2) Solid black ink floor (prevents hollow centers inside bold headings/stamps)
                 val out = when {
-                    v >= thresh + 6f -> 255
-                    v <= thresh - 6f -> 12
+                    localMean >= 232f && v >= 175f -> 255
+                    v <= 72f -> 10
                     else -> {
-                        val t = (v - (thresh - 6f)) / 12f
-                        (12f + t * 243f).roundToInt().coerceIn(12, 255)
+                        val thresh = (localMean * 0.84f).coerceIn(58f, 205f)
+                        when {
+                            v >= thresh + 5f -> 255
+                            v <= thresh - 5f -> 10
+                            else -> {
+                                val t = (v - (thresh - 5f)) / 10f
+                                (10f + t * 245f).roundToInt().coerceIn(10, 255)
+                            }
+                        }
                     }
                 }
                 pixels[pRow + x] = (0xFF shl 24) or (out shl 16) or (out shl 8) or out

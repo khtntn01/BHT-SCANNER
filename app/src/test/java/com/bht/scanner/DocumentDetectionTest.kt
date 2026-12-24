@@ -350,4 +350,52 @@ class DocumentDetectionTest {
                 rankedOpenAi.indexOf("gpt-4o") < rankedOpenAi.indexOf("gpt-4o-mini")
         )
     }
+
+    @Test
+    fun detectsCurvedWaveArchOnBookPageAndFlattensDirection() {
+        val w = 240
+        val h = 320
+        val pixels = IntArray(w * h)
+        // Arched book-page text lines bowing downward by +8px in the middle
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val u = (x - w / 2f) / (w / 2f) // -1..1
+                val archOffset = ((1f - u * u) * 8f).toInt()
+                val localY = y - archOffset
+                val isLine = (localY in 40..280) && (localY % 24 in 0..3) && (x in 24..216)
+                pixels[y * w + x] = if (isLine) rgb(25, 25, 25) else rgb(250, 250, 250)
+            }
+        }
+
+        val shifts = ImageProcessor.estimateColumnWaveShifts(pixels, w, h, cols = 16)
+        assertTrue("Expected non-null wave curvature shifts", shifts != null)
+        // Center column counter-shift should pull downward bow UP (negative shift) or opposite of edges
+        val midShift = shifts!![8]
+        val edgeShift = shifts[0]
+        assertTrue(
+            "Expected significant counter-wave at center vs edges (mid=$midShift, edge=$edgeShift)",
+            abs(midShift - edgeShift) * h >= 3.0f
+        )
+    }
+
+    @Test
+    fun adaptiveBwKeepsSolidBoldHeaderBlackAndBlankMarginPureWhite() {
+        val w = 140
+        val h = 140
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val inSolidBox = x in 30..90 && y in 30..65
+                // Slight JPEG noise in blank margin (215..235), dark solid header box (40)
+                val bgNoise = if ((x + y) % 5 == 0) 216 else 234
+                pixels[y * w + x] = if (inSolidBox) rgb(40, 40, 40) else rgb(bgNoise, bgNoise, bgNoise)
+            }
+        }
+
+        ImageProcessor.applyAdaptiveBwPixels(pixels, w, h)
+        val centerOfSolidBox = pixels[48 * w + 60] and 0xFF
+        val marginPixel = pixels[15 * w + 15] and 0xFF
+        assertTrue("Solid black header center must stay crisp black, got $centerOfSolidBox", centerOfSolidBox <= 20)
+        assertTrue("Blank margin with light noise must stay pure white, got $marginPixel", marginPixel == 255)
+    }
 }

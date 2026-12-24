@@ -72,7 +72,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -129,7 +128,7 @@ fun CameraScannerScreen(
 
     var currentMode by remember { mutableStateOf(initialMode) }
     var flashOn by remember { mutableStateOf(false) }
-    var showGrid by remember { mutableStateOf(true) }
+    var showGrid by remember { mutableStateOf(false) }
     var isCapturing by remember { mutableStateOf(false) }
     val capturedPaths = remember { mutableStateListOf<String>() }
 
@@ -222,7 +221,7 @@ fun CameraScannerScreen(
                 }
             )
 
-            // Clean framing guides (no live edge detection while shooting)
+            // Clean camera viewfinder: NO corner anchors or framing box during shooting (unless ID card guide or optional grid)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -241,32 +240,17 @@ fun CameraScannerScreen(
                     val left = (w - cardW) / 2f
                     val top = (h - cardH) / 2f - h * 0.04f
 
-                    drawRect(Color.Black.copy(alpha = 0.50f), Offset.Zero, Size(w, top))
-                    drawRect(Color.Black.copy(alpha = 0.50f), Offset(0f, top + cardH), Size(w, h - top - cardH))
-                    drawRect(Color.Black.copy(alpha = 0.50f), Offset(0f, top), Size(left, cardH))
-                    drawRect(Color.Black.copy(alpha = 0.50f), Offset(left + cardW, top), Size(left, cardH))
+                    drawRect(Color.Black.copy(alpha = 0.45f), Offset.Zero, Size(w, top))
+                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(0f, top + cardH), Size(w, h - top - cardH))
+                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(0f, top), Size(left, cardH))
+                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(left + cardW, top), Size(left, cardH))
 
                     drawRoundRect(
                         color = BhtMintAccent,
                         topLeft = Offset(left, top),
                         size = Size(cardW, cardH),
                         cornerRadius = CornerRadius(24f, 24f),
-                        style = Stroke(width = 5f)
-                    )
-                } else {
-                    val padX = w * 0.06f
-                    val topY = h * 0.14f
-                    val bottomY = h * 0.76f
-                    val stroke = Stroke(
-                        width = 3.5f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
-                    )
-                    drawRoundRect(
-                        color = BhtMintAccent.copy(alpha = 0.8f),
-                        topLeft = Offset(padX, topY),
-                        size = Size(w - padX * 2, bottomY - topY),
-                        cornerRadius = CornerRadius(18f, 18f),
-                        style = stroke
+                        style = Stroke(width = 4f)
                     )
                 }
             }

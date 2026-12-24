@@ -512,10 +512,10 @@ fun BuyMeCoffeeScreen(
             title = { Text("Có gì mới trong v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "• Nâng cấp thuật toán nhận diện trang giấy (PaperWhiteness + lấp lỗ chữ + rà viền ngoài vào trong), chỉ nhận diện sau khi chụp xong hết toàn bộ ảnh.\n" +
-                        "• Tự động truy vấn danh sách model AI mới nhất và mặc định chọn model mạnh nhất (Gemini / OpenAI) kể cả thế hệ tương lai.\n" +
-                        "• Cân sáng cục bộ, khử bóng đổ & làm sắc nét Unsharp Mask chuẩn CS Scanner.\n" +
-                        "• Menu Lịch sử quét/xuất file & cập nhật trực tiếp từ GitHub Releases."
+                    "• Camera chụp sạch gọn (không điểm neo khóa góc khi đang chụp; chỉ nhận diện và hiển thị khung neo khi chuyển sang bản scan).\n" +
+                        "• Làm phẳng trang giấy bị cong/gợn sóng (Canvas Mesh Dewarp) & khử bóng đổ cục bộ, làm nét chữ không nhiễu hạt.\n" +
+                        "• Cải tiến thuật toán nhận diện trang giấy bằng vùng hạt giống trung tâm & kiểm tra góc hình chữ nhật.\n" +
+                        "• Tự động chọn model AI mới & mạnh nhất (Gemini / OpenAI) và cập nhật trực tiếp qua GitHub Releases."
                 )
             },
             confirmButton = {

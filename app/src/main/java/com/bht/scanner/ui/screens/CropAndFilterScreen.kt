@@ -220,8 +220,8 @@ fun CropAndFilterScreen(
             isProcessing = true
             val filtered = withContext(Dispatchers.IO) {
                 val src = croppedBitmap!!
-                val scaled = if (maxOf(src.width, src.height) > 1200) {
-                    val scale = 1200f / maxOf(src.width, src.height)
+                val scaled = if (maxOf(src.width, src.height) > 1800) {
+                    val scale = 1800f / maxOf(src.width, src.height)
                     Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true)
                 } else src
                 val result = ImageProcessor.applyFilter(scaled, selectedFilter, brightness, contrast)
@@ -238,9 +238,9 @@ fun CropAndFilterScreen(
         scope.launch {
             isProcessing = true
             croppedBitmap = withContext(Dispatchers.IO) {
-                val warped = ImageProcessor.perspectiveCrop(bmp, corners.toList())
-                // Perspective crop already straightens tilted quads; only run text-line deskew
-                // if the frame was left near full-frame/axis-aligned without a detected tilted quad.
+                val warped = ImageProcessor.perspectiveCrop(bmp, corners.toList(), flattenCurve = true)
+                // Perspective crop + wave mesh already straightens tilted & curved pages;
+                // only run text-line deskew if frame was left near full-frame/axis-aligned.
                 val shouldDeskew = settings.autoDetectAndDeskew && !autoDetectedQuad && !userEditedQuad
                 val postAngle = if (shouldDeskew) ImageProcessor.estimateDeskewAngle(warped) else 0f
                 if (abs(postAngle) >= 1.2f) {

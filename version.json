@@ -1,6 +1,6 @@
 {
-  "versionCode": 6,
-  "versionName": "1.2.3",
-  "notes": "Cải thiện độ chính xác nhận diện trang giấy (PaperWhiteness + fillInteriorHoles + rà biên ngoài vào trong); chỉ nhận diện sau khi chụp xong hết các trang; mặc định tự động chọn các model AI mới & mạnh nhất hiện tại và tương lai.",
-  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.3.apk"
+  "versionCode": 7,
+  "versionName": "1.2.4",
+  "notes": "Camera chụp sạch hoàn toàn (không điểm neo khóa góc khi đang chụp, chỉ hiện khung neo khi chuyển sang bản scan); bổ sung làm phẳng trang giấy cong/gợn sóng (Mesh Dewarp); nâng cấp bộ lọc sắc nét nền trắng tinh khiết không nhiễu hạt; cải thiện nhận diện trang giấy đa vùng hạt giống trung tâm.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.4.apk"
 }
