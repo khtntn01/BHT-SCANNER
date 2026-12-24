@@ -29,14 +29,33 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Configure Release Signing
+        env:
+          BHT_KEYSTORE_B64: ${{ secrets.BHT_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$BHT_KEYSTORE_B64" ]; then
+            echo "$BHT_KEYSTORE_B64" | base64 -d > bht-release.jks
+            echo "HAS_RELEASE_SIGNING=true" >> $GITHUB_ENV
+          else
+            echo "HAS_RELEASE_SIGNING=false" >> $GITHUB_ENV
+          fi
 
-      - name: Prepare versioned APK
+      - name: Build & Prepare versioned APK
+        env:
+          BHT_KEYSTORE_PATH: bht-release.jks
+          BHT_KEYSTORE_PASSWORD: ${{ secrets.BHT_KEYSTORE_PASSWORD }}
+          BHT_KEY_ALIAS: ${{ secrets.BHT_KEY_ALIAS }}
+          BHT_KEY_PASSWORD: ${{ secrets.BHT_KEY_PASSWORD }}
         run: |
           VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          cp app/build/outputs/apk/debug/app-debug.apk "BHT-SCANNER-v${VERSION_NAME}.apk"
           echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+          if [ "$HAS_RELEASE_SIGNING" = "true" ]; then
+            ./gradlew :app:assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "BHT-SCANNER-v${VERSION_NAME}.apk"
+          else
+            ./gradlew :app:assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "BHT-SCANNER-v${VERSION_NAME}.apk"
+          fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -45,11 +64,12 @@ jobs:
           name: BHT SCANNER v${{ env.VERSION_NAME }}
           body: |
             ### BHT SCANNER v${{ env.VERSION_NAME }}
-            - Tự nhận diện 4 góc cạnh tài liệu (Connected-Component + Convex Hull + Sobel + RANSAC) & tự cân thẳng (deskew).
-            - Xác nhận & chỉnh sửa từng trang (kính lúp phóng đại góc 2.5x) trước khi xuất file.
-            - Chế độ lọc ảnh sắc nét (khử bóng đổ & cân sáng cục bộ + Unsharp Mask + Bradley-Roth B&W).
-            - Ghép CCCD 2 mặt lên A4, OCR, Chữ ký số, Quét QR, Menu Lịch sử, Mời cafe VietQR & cập nhật từ GitHub.
-            - Hỗ trợ tự nhập API Key (Gemini / OpenAI) giữ nguyên 100% nội dung bản gốc.
+            - Tự động tải APK trực tiếp trong ứng dụng, kiểm tra chữ ký chống xung đột và mở trình cài đặt cập nhật ngay lập tức.
+            - Thêm link mở nhanh trang tạo API Key (Gemini / OpenAI) ngay trong menu Công cụ.
+            - Tính năng Xóa Watermark (khôi phục bản sạch không watermark hoặc tẩy dấu mờ có sẵn) & Chèn ảnh chữ ký (tự động tách nền trắng).
+            - Giao diện chụp ảnh thu gọn tối giản (>85% không gian chụp), không điểm neo vướng víu khi chụp.
+            - AI tự động phân tích độ cong trang giấy (topBow/bottomBow/leftBow/rightBow) để làm phẳng chuyên nghiệp (giữ nguyên 100% nội dung gốc).
+            - Khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen bằng Sauvola Integral-Image cục bộ giữ nét chữ sắc sảo.
           files: |
             BHT-SCANNER-v${{ env.VERSION_NAME }}.apk
             version.json

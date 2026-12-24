@@ -1,6 +1,6 @@
 {
-  "versionCode": 7,
-  "versionName": "1.2.4",
-  "notes": "Camera chụp sạch hoàn toàn (không điểm neo khóa góc khi đang chụp, chỉ hiện khung neo khi chuyển sang bản scan); bổ sung làm phẳng trang giấy cong/gợn sóng (Mesh Dewarp); nâng cấp bộ lọc sắc nét nền trắng tinh khiết không nhiễu hạt; cải thiện nhận diện trang giấy đa vùng hạt giống trung tâm.",
-  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.4.apk"
+  "versionCode": 8,
+  "versionName": "1.2.5",
+  "notes": "Tự động tải APK & cài đặt cập nhật ngay trong app kèm kiểm tra chữ ký chống xung đột; thêm nút mở link tạo API Key; thêm tính năng Xóa Watermark & Chèn ảnh chữ ký tách nền; giao diện chụp ảnh gọn gàng hơn; AI tự phân tích độ cong trang giấy để làm phẳng chuyên nghiệp; khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.5.apk"
 }

@@ -1,7 +1,29 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+val envKeystorePath = System.getenv("BHT_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val resolvedStoreFilePath = envKeystorePath ?: keystoreProps.getProperty("storeFile")
+val resolvedStoreFile = resolvedStoreFilePath?.let { rootProject.file(it) }?.takeIf { it.exists() }
+val resolvedStorePassword = System.getenv("BHT_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("storePassword")
+val resolvedKeyAlias = System.getenv("BHT_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyAlias")
+val resolvedKeyPassword = System.getenv("BHT_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+    ?: keystoreProps.getProperty("keyPassword")
+val hasReleaseSigning = resolvedStoreFile != null &&
+    !resolvedStorePassword.isNullOrBlank() &&
+    !resolvedKeyAlias.isNullOrBlank() &&
+    !resolvedKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.bht.scanner"
@@ -11,16 +33,33 @@ android {
         applicationId = "com.bht.scanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.2.4"
+        versionCode = 8
+        versionName = "1.2.5"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = resolvedStoreFile
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

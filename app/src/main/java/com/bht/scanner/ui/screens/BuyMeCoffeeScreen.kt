@@ -44,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,11 +52,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,8 +105,30 @@ fun BuyMeCoffeeScreen(
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<AiScanAssistant.UpdateCheckResult?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var isDownloadingApk by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var apkCompatibility by remember { mutableStateOf<PdfAndShareUtils.ApkCompatibility?>(null) }
+    var savedApkToDownloads by remember { mutableStateOf(false) }
+    var pendingInstallPermission by remember { mutableStateOf(false) }
     var showChangelogDialog by remember { mutableStateOf(false) }
     var showUpdateUrlDialog by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, pendingInstallPermission, downloadedApkFile) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && pendingInstallPermission) {
+                val apk = downloadedApkFile
+                if (apk != null && PdfAndShareUtils.canRequestPackageInstalls(context)) {
+                    pendingInstallPermission = false
+                    PdfAndShareUtils.launchApkInstaller(context, apk)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Column(
         modifier = Modifier
@@ -372,6 +401,11 @@ fun BuyMeCoffeeScreen(
                                         currentVersionName = BuildConfig.VERSION_NAME
                                     )
                                     isCheckingUpdate = false
+                                    downloadError = null
+                                    downloadedApkFile = null
+                                    apkCompatibility = null
+                                    savedApkToDownloads = false
+                                    downloadProgress = 0
                                     showUpdateDialog = true
                                 }
                             },
@@ -472,36 +506,197 @@ fun BuyMeCoffeeScreen(
 
     if (showUpdateDialog && updateResult != null) {
         val res = updateResult!!
+        val startDownloadAndInstall: () -> Unit = {
+            scope.launch {
+                isDownloadingApk = true
+                downloadError = null
+                downloadedApkFile = null
+                apkCompatibility = null
+                savedApkToDownloads = false
+                downloadProgress = 0
+                val apkName = "BHT-SCANNER-v${res.latestVersion.ifBlank { "latest" }}.apk"
+                when (val dl = PdfAndShareUtils.downloadApkWithProgress(
+                    context = context,
+                    downloadUrl = res.downloadUrl,
+                    fileName = apkName,
+                    onProgress = { pct -> downloadProgress = pct }
+                )) {
+                    is PdfAndShareUtils.ApkDownloadResult.Error -> {
+                        downloadError = dl.message
+                        isDownloadingApk = false
+                    }
+                    is PdfAndShareUtils.ApkDownloadResult.Success -> {
+                        isDownloadingApk = false
+                        downloadedApkFile = dl.file
+                        val compat = PdfAndShareUtils.checkApkCompatibility(context, dl.file)
+                        apkCompatibility = compat
+                        when (compat) {
+                            PdfAndShareUtils.ApkCompatibility.SIGNATURE_MISMATCH -> {
+                                savedApkToDownloads = PdfAndShareUtils.saveApkToDownloads(context, dl.file, apkName)
+                            }
+                            PdfAndShareUtils.ApkCompatibility.COMPATIBLE,
+                            PdfAndShareUtils.ApkCompatibility.DOWNGRADE -> {
+                                if (PdfAndShareUtils.canRequestPackageInstalls(context)) {
+                                    PdfAndShareUtils.launchApkInstaller(context, dl.file)
+                                } else {
+                                    pendingInstallPermission = true
+                                }
+                            }
+                            PdfAndShareUtils.ApkCompatibility.INVALID_APK -> {
+                                downloadError = "Tệp APK tải về bị lỗi cấu trúc gói Android."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { showUpdateDialog = false },
+            onDismissRequest = { if (!isDownloadingApk) showUpdateDialog = false },
             title = {
                 Text(
                     if (res.hasUpdate) "Có bản cập nhật mới v${res.latestVersion}!" else "Trạng thái cập nhật",
                     fontWeight = FontWeight.Bold
                 )
             },
-            text = { Text(res.message) },
-            confirmButton = {
-                if (res.hasUpdate && res.downloadUrl.isNotBlank()) {
-                    Button(onClick = {
-                        showUpdateDialog = false
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.downloadUrl)))
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(res.message, fontSize = 13.sp)
+
+                    if (isDownloadingApk) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (downloadProgress >= 0) {
+                                LinearProgressIndicator(
+                                    progress = { downloadProgress / 100f },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    "Đang tải tự động... $downloadProgress%",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BhtTealPrimary
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    "Đang tải bản cập nhật APK...",
+                                    fontSize = 12.sp,
+                                    color = BhtTealPrimary
+                                )
+                            }
                         }
-                    }) { Text("Tải APK bản mới") }
-                } else {
-                    Button(onClick = { showUpdateDialog = false }) { Text("Đóng") }
+                    }
+
+                    if (downloadError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                text = downloadError!!,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    if (downloadedApkFile != null && apkCompatibility == PdfAndShareUtils.ApkCompatibility.SIGNATURE_MISMATCH) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append("Phát hiện bản cài đặt cũ trên máy dùng chứng chỉ thử nghiệm khác với bản phát hành mới. ")
+                                    append("Cài đè trực tiếp sẽ bị Android báo lỗi xung đột.\n\n")
+                                    if (savedApkToDownloads) {
+                                        append("✓ Đã lưu sẵn file cài đặt vào Download/BHT Scanner/BHT-SCANNER-v${res.latestVersion}.apk. ")
+                                        append("Hãy bấm 'Gỡ bản cũ' bên dưới, sau đó mở file trong Download/BHT Scanner để cài đặt sạch (các lần cập nhật sau sẽ cài đè tự động không xung đột).")
+                                    } else {
+                                        append("Hãy gỡ bản cũ rồi cài đặt lại bản mới.")
+                                    }
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (downloadedApkFile != null && !PdfAndShareUtils.canRequestPackageInstalls(context)) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "Đã tải xong APK! Hãy bật quyền 'Cài đặt ứng dụng không rõ nguồn gốc' cho BHT SCANNER, hệ thống sẽ tự mở trình cài đặt ngay khi bạn quay lại.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (downloadedApkFile != null && apkCompatibility == PdfAndShareUtils.ApkCompatibility.COMPATIBLE) {
+                        Text(
+                            "✓ Đã tải xong APK tương thích! Nếu trình cài đặt chưa bật, bấm 'Cài đặt ngay'.",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = BhtTealPrimary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                when {
+                    isDownloadingApk -> Unit
+                    downloadedApkFile != null && apkCompatibility == PdfAndShareUtils.ApkCompatibility.SIGNATURE_MISMATCH -> {
+                        Button(
+                            onClick = { PdfAndShareUtils.requestUninstallCurrentApp(context) },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Gỡ bản cũ") }
+                    }
+                    downloadedApkFile != null && !PdfAndShareUtils.canRequestPackageInstalls(context) -> {
+                        Button(onClick = {
+                            pendingInstallPermission = true
+                            PdfAndShareUtils.openUnknownSourcesSettings(context)
+                        }) { Text("Cấp quyền cài đặt") }
+                    }
+                    downloadedApkFile != null -> {
+                        Button(onClick = {
+                            PdfAndShareUtils.launchApkInstaller(context, downloadedApkFile!!)
+                        }) { Text("Cài đặt ngay") }
+                    }
+                    res.hasUpdate && res.downloadUrl.isNotBlank() -> {
+                        Button(onClick = startDownloadAndInstall) {
+                            Text(if (downloadError != null) "Thử tải lại" else "Tải & Tự động cài")
+                        }
+                    }
+                    else -> {
+                        Button(onClick = { showUpdateDialog = false }) { Text("Đóng") }
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    showUpdateDialog = false
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(AppSettings.GITHUB_RELEASES_URL))
-                        )
+                if (!isDownloadingApk) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (downloadedApkFile != null && apkCompatibility == PdfAndShareUtils.ApkCompatibility.SIGNATURE_MISMATCH) {
+                            TextButton(onClick = {
+                                if (PdfAndShareUtils.canRequestPackageInstalls(context)) {
+                                    PdfAndShareUtils.launchApkInstaller(context, downloadedApkFile!!)
+                                } else {
+                                    pendingInstallPermission = true
+                                    PdfAndShareUtils.openUnknownSourcesSettings(context)
+                                }
+                            }) { Text("Thử cài đè") }
+                        }
+                        TextButton(onClick = {
+                            showUpdateDialog = false
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(AppSettings.GITHUB_RELEASES_URL))
+                                )
+                            }
+                        }) { Text("Mở GitHub") }
                     }
-                }) { Text("Mở GitHub") }
+                }
             }
         )
     }
@@ -512,10 +707,12 @@ fun BuyMeCoffeeScreen(
             title = { Text("Có gì mới trong v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "• Camera chụp sạch gọn (không điểm neo khóa góc khi đang chụp; chỉ nhận diện và hiển thị khung neo khi chuyển sang bản scan).\n" +
-                        "• Làm phẳng trang giấy bị cong/gợn sóng (Canvas Mesh Dewarp) & khử bóng đổ cục bộ, làm nét chữ không nhiễu hạt.\n" +
-                        "• Cải tiến thuật toán nhận diện trang giấy bằng vùng hạt giống trung tâm & kiểm tra góc hình chữ nhật.\n" +
-                        "• Tự động chọn model AI mới & mạnh nhất (Gemini / OpenAI) và cập nhật trực tiếp qua GitHub Releases."
+                    "• Tự động tải APK trực tiếp trong app & tự mở trình cài đặt cập nhật; tự phát hiện chữ ký khác bản cũ để hướng dẫn tránh lỗi xung đột gói.\n" +
+                        "• Thêm liên kết mở nhanh trang tạo API Key Gemini / OpenAI ngay trong menu Công cụ.\n" +
+                        "• Thêm tính năng Xóa Watermark (khôi phục trang gốc sạch dấu mờ hoặc tẩy watermark in nhạt) và Chèn ảnh chữ ký (tự động tách nền trắng).\n" +
+                        "• Thu gọn tối đa thanh công cụ khi chụp ảnh (>85% màn hình sạch cho chụp), không hiển thị điểm neo vướng mắt.\n" +
+                        "• AI tự phân tích độ cong trang giấy (topBow/bottomBow/leftBow/rightBow) giúp làm phẳng chuyên nghiệp (giữ 100% nội dung gốc).\n" +
+                        "• Khắc phục triệt để lỗi bản scan Đen Trắng bị loang đen bằng Sauvola Integral-Image sắc nét từng nét chữ."
                 )
             },
             confirmButton = {

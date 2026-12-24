@@ -38,7 +38,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -47,7 +46,6 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
@@ -91,10 +90,9 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Clean, high-quality CameraX capture screen.
- * Does NOT perform document boundary detection while capturing; once the user finishes
- * capturing all pages and taps Done ("Xong"), page boundary detection runs across
- * the full captured photos cleanly.
+ * Clean, unobtrusive CameraX capture screen with minimized controls so >85% of the screen
+ * stays open for framing documents. Zero corner anchors or edge-locking while shooting;
+ * boundary detection & flattening run cleanly after the user finishes shooting.
  */
 @Composable
 fun CameraScannerScreen(
@@ -221,41 +219,42 @@ fun CameraScannerScreen(
                 }
             )
 
-            // Clean camera viewfinder: NO corner anchors or framing box during shooting (unless ID card guide or optional grid)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
+            // Minimal overlay only when grid toggled or ID card front/back alignment
+            if (showGrid || currentMode == ScanMode.ID_CARD) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
 
-                if (showGrid && currentMode != ScanMode.ID_CARD) {
-                    val gridColor = Color.White.copy(alpha = 0.22f)
-                    drawLine(gridColor, Offset(w / 3f, h * 0.12f), Offset(w / 3f, h * 0.78f), 1.5f)
-                    drawLine(gridColor, Offset(2 * w / 3f, h * 0.12f), Offset(2 * w / 3f, h * 0.78f), 1.5f)
-                    drawLine(gridColor, Offset(0f, h * 0.34f), Offset(w, h * 0.34f), 1.5f)
-                    drawLine(gridColor, Offset(0f, h * 0.56f), Offset(w, h * 0.56f), 1.5f)
-                }
+                    if (showGrid && currentMode != ScanMode.ID_CARD) {
+                        val gridColor = Color.White.copy(alpha = 0.22f)
+                        drawLine(gridColor, Offset(w / 3f, 0f), Offset(w / 3f, h), 1.2f)
+                        drawLine(gridColor, Offset(2 * w / 3f, 0f), Offset(2 * w / 3f, h), 1.2f)
+                        drawLine(gridColor, Offset(0f, h / 3f), Offset(w, h / 3f), 1.2f)
+                        drawLine(gridColor, Offset(0f, 2 * h / 3f), Offset(w, 2 * h / 3f), 1.2f)
+                    }
 
-                if (currentMode == ScanMode.ID_CARD) {
-                    val cardW = w * 0.86f
-                    val cardH = cardW / 1.586f
-                    val left = (w - cardW) / 2f
-                    val top = (h - cardH) / 2f - h * 0.04f
+                    if (currentMode == ScanMode.ID_CARD) {
+                        val cardW = w * 0.86f
+                        val cardH = cardW / 1.586f
+                        val left = (w - cardW) / 2f
+                        val top = (h - cardH) / 2f - h * 0.04f
 
-                    drawRect(Color.Black.copy(alpha = 0.45f), Offset.Zero, Size(w, top))
-                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(0f, top + cardH), Size(w, h - top - cardH))
-                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(0f, top), Size(left, cardH))
-                    drawRect(Color.Black.copy(alpha = 0.45f), Offset(left + cardW, top), Size(left, cardH))
+                        drawRect(Color.Black.copy(alpha = 0.40f), Offset.Zero, Size(w, top))
+                        drawRect(Color.Black.copy(alpha = 0.40f), Offset(0f, top + cardH), Size(w, h - top - cardH))
+                        drawRect(Color.Black.copy(alpha = 0.40f), Offset(0f, top), Size(left, cardH))
+                        drawRect(Color.Black.copy(alpha = 0.40f), Offset(left + cardW, top), Size(left, cardH))
 
-                    drawRoundRect(
-                        color = BhtMintAccent,
-                        topLeft = Offset(left, top),
-                        size = Size(cardW, cardH),
-                        cornerRadius = CornerRadius(24f, 24f),
-                        style = Stroke(width = 4f)
-                    )
+                        drawRoundRect(
+                            color = BhtMintAccent,
+                            topLeft = Offset(left, top),
+                            size = Size(cardW, cardH),
+                            cornerRadius = CornerRadius(24f, 24f),
+                            style = Stroke(width = 4f)
+                        )
+                    }
                 }
             }
         } else {
-            // Permission fallback UI
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -279,7 +278,7 @@ fun CameraScannerScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Cho phép BHT SCANNER sử dụng camera để quét tài liệu, CCCD và mã QR. Bạn cũng có thể chọn ảnh từ thư viện.",
+                    text = "Cho phép BHT SCANNER sử dụng camera để chụp tài liệu hoặc chọn ảnh từ thư viện.",
                     color = Color.White.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center
                 )
@@ -306,146 +305,120 @@ fun CameraScannerScreen(
             }
         }
 
-        // Top toolbar
+        // Compact floating top controls (small pills, zero dark header bar blocking camera)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
                 onClick = onClose,
                 modifier = Modifier
+                    .size(36.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.42f))
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White)
+                Icon(Icons.Default.Close, contentDescription = "Đóng", tint = Color.White, modifier = Modifier.size(18.dp))
             }
 
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color.Black.copy(alpha = 0.55f)
-            ) {
-                Text(
-                    text = when {
-                        currentMode == ScanMode.ID_CARD && capturedPaths.isEmpty() -> "Bước 1/2: Chụp MẶT TRƯỚC"
-                        currentMode == ScanMode.ID_CARD && capturedPaths.size == 1 -> "Bước 2/2: Chụp MẶT SAU"
-                        capturedPaths.isNotEmpty() -> "Đã chụp ${capturedPaths.size} trang • Nhấn Xong để nhận diện"
-                        else -> currentMode.label
-                    },
-                    color = BhtMintAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                )
+            if (capturedPaths.isNotEmpty() || currentMode == ScanMode.ID_CARD) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Black.copy(alpha = 0.48f)
+                ) {
+                    Text(
+                        text = when {
+                            currentMode == ScanMode.ID_CARD && capturedPaths.isEmpty() -> "CCCD: Mặt trước"
+                            currentMode == ScanMode.ID_CARD && capturedPaths.size == 1 -> "CCCD: Mặt sau"
+                            else -> "Đã chụp ${capturedPaths.size}"
+                        },
+                        color = BhtMintAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 IconButton(
                     onClick = { showGrid = !showGrid },
                     modifier = Modifier
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.42f))
                 ) {
                     Icon(
                         if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
-                        contentDescription = "Lưới căn",
-                        tint = if (showGrid) BhtMintAccent else Color.White
+                        contentDescription = "Lưới",
+                        tint = if (showGrid) BhtMintAccent else Color.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
                 IconButton(
                     onClick = { flashOn = !flashOn },
                     modifier = Modifier
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.42f))
                 ) {
                     Icon(
                         if (flashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                        contentDescription = "Đèn flash",
-                        tint = if (flashOn) Color(0xFFFFD54F) else Color.White
+                        contentDescription = "Flash",
+                        tint = if (flashOn) Color(0xFFFFD54F) else Color.White,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        // Bottom controls
+        // Ultra-compact floating bottom strip (gradient transparent, leaves camera maximally open)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f))
+                    )
+                )
                 .navigationBarsPadding()
-                .padding(top = 10.dp, bottom = 18.dp),
+                .padding(top = 8.dp, bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = if (capturedPaths.isEmpty()) currentMode.hint
-                else "Chụp tiếp trang khác hoặc nhấn Xong để tự nhận diện khung từng trang",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Mode strip
+            // Slim single-line mode pills
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ScanMode.entries.forEach { mode ->
                     val selected = mode == currentMode
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (selected) BhtTealPrimary else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) BhtTealPrimary.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.36f),
                         modifier = Modifier.clickable {
-                            if (mode == ScanMode.QR_CODE) {
-                                onOpenQrScanner()
-                            } else {
-                                currentMode = mode
-                            }
+                            if (mode == ScanMode.QR_CODE) onOpenQrScanner() else currentMode = mode
                         }
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            if (mode == ScanMode.ID_CARD) {
-                                Icon(
-                                    Icons.Default.Badge,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                            } else if (mode == ScanMode.QR_CODE) {
-                                Icon(
-                                    Icons.Default.QrCodeScanner,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                            }
-                            Text(
-                                text = mode.label,
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
+                        Text(
+                            text = mode.label,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Shutter row
+            // Compact shutter row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -453,34 +426,32 @@ fun CameraScannerScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Gallery button
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                IconButton(
+                    onClick = {
+                        galleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            galleryLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                        .padding(8.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.42f))
                 ) {
                     Icon(
                         Icons.Default.PhotoLibrary,
                         contentDescription = "Nhập ảnh",
                         tint = Color.White,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(22.dp)
                     )
-                    Text("Thư viện", color = Color.White, fontSize = 11.sp)
                 }
 
-                // Shutter button
+                // Sleek 64dp shutter button
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(64.dp)
                         .clip(CircleShape)
-                        .border(4.dp, Color.White, CircleShape)
-                        .padding(6.dp)
+                        .border(3.dp, Color.White, CircleShape)
+                        .padding(5.dp)
                         .clip(CircleShape)
                         .background(if (isCapturing) Color.Gray else BhtMintAccent)
                         .clickable(enabled = hasCameraPermission && !isCapturing && imageCapture != null) {
@@ -520,54 +491,45 @@ fun CameraScannerScreen(
                     if (isCapturing) {
                         CircularProgressIndicator(
                             color = Color.Black,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    } else {
-                        Icon(
-                            Icons.Default.CameraAlt,
-                            contentDescription = "Chụp",
-                            tint = Color(0xFF003630),
-                            modifier = Modifier.size(30.dp)
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
 
-                // Done / Thumbnail preview
                 if (capturedPaths.isNotEmpty()) {
                     Box(
-                        modifier = Modifier
-                            .clickable {
-                                onPhotosReady(capturedPaths.toList(), currentMode)
-                            }
+                        modifier = Modifier.clickable {
+                            onPhotosReady(capturedPaths.toList(), currentMode)
+                        }
                     ) {
                         LocalBitmapImage(
                             path = capturedPaths.last(),
                             contentDescription = "Xem lại",
                             modifier = Modifier
-                                .size(54.dp)
+                                .size(46.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .border(2.dp, BhtMintAccent, RoundedCornerShape(10.dp)),
-                            maxDim = 240
+                            maxDim = 200
                         )
                         Surface(
                             shape = CircleShape,
                             color = BhtTealPrimary,
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(22.dp)
+                                .size(18.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = "${capturedPaths.size}",
                                     color = Color.White,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(5.dp),
                             color = BhtTealPrimary,
                             modifier = Modifier.align(Alignment.BottomCenter)
                         ) {
@@ -575,18 +537,13 @@ fun CameraScannerScreen(
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                                Text("Xong", color = Color.White, fontSize = 9.sp)
+                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(9.dp))
+                                Text("Xong", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 } else {
-                    Spacer(modifier = Modifier.size(54.dp))
+                    Spacer(modifier = Modifier.size(46.dp))
                 }
             }
         }

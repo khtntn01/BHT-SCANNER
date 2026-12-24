@@ -398,4 +398,60 @@ class DocumentDetectionTest {
         assertTrue("Solid black header center must stay crisp black, got $centerOfSolidBox", centerOfSolidBox <= 20)
         assertTrue("Blank margin with light noise must stay pure white, got $marginPixel", marginPixel == 255)
     }
+
+    @Test
+    fun sauvolaBwKeepsInnerLetterHoleOpenAndClean() {
+        val w = 160
+        val h = 160
+        val pixels = IntArray(w * h)
+        val cx = 80
+        val cy = 80
+        // Simulate a dense circular ring letter like 'o'/'e' (outer radius 16, inner hole radius 6)
+        // on slightly shaded off-white paper (195..205) so Sauvola must NOT clog the inner hole black.
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val dx = (x - cx).toFloat()
+                val dy = (y - cy).toFloat()
+                val distSq = dx * dx + dy * dy
+                val isInkRing = distSq in 36f..256f // radius 6..16 (10px ring surrounding a 12px white hole)
+                pixels[y * w + x] = if (isInkRing) rgb(42, 42, 42) else rgb(202, 202, 202)
+            }
+        }
+
+        ImageProcessor.normalizeIlluminationOnlyPixels(pixels, w, h)
+        ImageProcessor.applyAdaptiveBwPixels(pixels, w, h)
+
+        val innerHoleLuma = pixels[cy * w + cx] and 0xFF
+        val ringStrokeLuma = pixels[cy * w + (cx + 11)] and 0xFF
+        val paperMarginLuma = pixels[12 * w + 12] and 0xFF
+
+        assertTrue("Inner letter loop hole must stay open WHITE (255), got $innerHoleLuma", innerHoleLuma == 255)
+        assertTrue("Letter stroke must remain crisp black (<= 20), got $ringStrokeLuma", ringStrokeLuma <= 20)
+        assertTrue("Blank paper margin must stay pure WHITE (255), got $paperMarginLuma", paperMarginLuma == 255)
+    }
+
+    @Test
+    fun removeLightWatermarkClearsLightDraftAndKeepsDarkText() {
+        val w = 140
+        val h = 140
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val isDarkText = y in 65..74 && x in 20..120
+                val isLightWatermark = y in 25..45 && x in 30..110
+                pixels[y * w + x] = when {
+                    isDarkText -> rgb(28, 28, 28)
+                    isLightWatermark -> rgb(188, 192, 196) // typical light gray "DRAFT" watermark
+                    else -> rgb(246, 246, 246)
+                }
+            }
+        }
+
+        ImageProcessor.removeLightWatermarkPixels(pixels, w, h)
+
+        val watermarkPixel = pixels[35 * w + 70] and 0xFF
+        val textPixel = pixels[70 * w + 70] and 0xFF
+        assertTrue("Light gray watermark should be cleared to pure white (255), got $watermarkPixel", watermarkPixel == 255)
+        assertTrue("Dark document text must stay crisp dark (<= 60), got $textPixel", textPixel <= 60)
+    }
 }

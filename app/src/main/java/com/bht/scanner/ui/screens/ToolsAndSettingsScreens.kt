@@ -1,5 +1,7 @@
 package com.bht.scanner.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MergeType
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Storage
@@ -303,6 +306,7 @@ fun AiApiKeyDialog(
     onDismiss: () -> Unit,
     onSave: (AppSettings) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var provider by remember { mutableStateOf(settings.aiProvider) }
     var apiKey by remember { mutableStateOf(settings.aiApiKey) }
@@ -402,6 +406,52 @@ fun AiApiKeyDialog(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Direct one-tap link to create an API Key
+                val createKeyUrl = if (provider == AiProvider.GEMINI)
+                    "https://aistudio.google.com/app/apikey"
+                else
+                    "https://platform.openai.com/api-keys"
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(createKeyUrl)))
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            tint = BhtTealPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (provider == AiProvider.GEMINI)
+                                    "Chưa có key? Bấm để tạo API Key Gemini miễn phí"
+                                else
+                                    "Chưa có key? Bấm để mở trang tạo API Key OpenAI",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BhtTealPrimary
+                            )
+                            Text(
+                                text = createKeyUrl,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

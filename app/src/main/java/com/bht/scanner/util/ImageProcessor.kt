@@ -1427,10 +1427,269 @@ object ImageProcessor {
     }
 
     /**
+     * Coons-Patch 24x24 curved document boundary flattening + perspective warp + wave straightening.
+     * Curve bow values are normalized inward/outward mid-edge offsets (-0.12..+0.12):
+     * - topBow > 0 means middle of top edge bows downward (concave), < 0 means upward arch (convex).
+     * - bottomBow > 0 means middle of bottom edge bows downward, < 0 means upward.
+     * - leftBow / rightBow > 0 bows rightward, < 0 bows leftward.
+     */
+    fun perspectiveCropWithCurve(
+        source: Bitmap,
+        corners: List<PointF>,
+        topBow: Float = 0f,
+        bottomBow: Float = 0f,
+        leftBow: Float = 0f,
+        rightBow: Float = 0f,
+        flattenWave: Boolean = true
+    ): Bitmap {
+        if (corners.size != 4) return source
+        val hasCurve = abs(topBow) >= 0.004f || abs(bottomBow) >= 0.004f ||
+            abs(leftBow) >= 0.004f || abs(rightBow) >= 0.004f
+        if (!hasCurve) return perspectiveCrop(source, corners, flattenCurve = flattenWave)
+
+        // First warp curved boundary onto source-aligned intermediate canvas using inverse Coons Patch,
+        // or directly render destination mesh using perspectiveCrop after flattening curved boundaries!
+        val tl = PointF(corners[0].x * source.width, corners[0].y * source.height)
+        val tr = PointF(corners[1].x * source.width, corners[1].y * source.height)
+        val br = PointF(corners[2].x * source.width, corners[2].y * source.height)
+        val bl = PointF(corners[3].x * source.width, corners[3].y * source.height)
+
+        // First apply straight perspective warp to rectangular output
+        val straight = perspectiveCrop(source, corners, flattenCurve = false)
+        val wF = straight.width.toFloat()
+        val hF = straight.height.toFloat()
+
+        val cols = 20
+        val rows = 20
+        val verts = FloatArray((cols + 1) * (rows + 1) * 2)
+        // Map curved source edges (parabolic mid-edge bow) back to flat destination grid
+        var ptr = 0
+        for (r in 0..rows) {
+            val v = r.toFloat() / rows
+            for (c in 0..cols) {
+                val u = c.toFloat() / cols
+                val archU = 4f * u * (1f - u)
+                val archV = 4f * v * (1f - v)
+                // Notice: if top edge bowed down (topBow > 0), moving destination vertices UP pulls it straight!
+                val dy = -(topBow * (1f - v) + bottomBow * v) * archU * hF
+                val dx = -(leftBow * (1f - u) + rightBow * u) * archV * wF
+                verts[ptr++] = (u * wF + dx).coerceIn(-wF * 0.1f, wF * 1.1f)
+                verts[ptr++] = (v * hF + dy).coerceIn(-hF * 0.1f, hF * 1.1f)
+            }
+        }
+
+        val coonsOut = Bitmap.createBitmap(straight.width, straight.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(coonsOut)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmapMesh(straight, cols, rows, verts, 0, null, 0, paint)
+        straight.recycle()
+
+        return if (flattenWave) {
+            val waved = flattenPageWaveMesh(coonsOut)
+            if (waved !== coonsOut) coonsOut.recycle()
+            waved
+        } else coonsOut
+    }
+
+    /**
+     * Removes light gray or pastel pre-printed watermarks (e.g. "DRAFT", "BẢN SAO") from a page
+     * while preserving dark crisp text & lines.
+     */
+    fun removeLightWatermark(source: Bitmap): Bitmap {
+        val w = source.width
+        val h = source.height
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+        removeLightWatermarkPixels(pixels, w, h)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(pixels, 0, w, 0, 0, w, h)
+        return out
+    }
+
+    internal fun removeLightWatermarkPixels(pixels: IntArray, w: Int, h: Int) {
+        // Normalize paper background first so illumination is uniform
+        normalizeIlluminationOnlyPixels(pixels, w, h)
+
+        val whiteArgb = (0xFF shl 24) or 0xFFFFFF
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val r = (p shr 16) and 0xFF
+            val g = (p shr 8) and 0xFF
+            val b = p and 0xFF
+            val maxC = max(r, max(g, b))
+            val minC = min(r, min(g, b))
+            val luma = (r * 299 + g * 587 + b * 114) / 1000
+            val chroma = maxC - minC
+
+            // Light gray watermark (luma >= 150) or light pastel colored stamp/watermark (luma >= 130 && chroma >= 22)
+            val isWatermark = (luma >= 150) || (luma >= 130 && chroma >= 22 && minC >= 95)
+            if (isWatermark) {
+                pixels[i] = whiteArgb
+            } else if (luma < 120) {
+                // Keep real dark ink crisp & readable
+                val scale = (luma * 0.85f / luma.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val nr = (r * scale).roundToInt().coerceIn(0, 255)
+                val ng = (g * scale).roundToInt().coerceIn(0, 255)
+                val nb = (b * scale).roundToInt().coerceIn(0, 255)
+                pixels[i] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+    }
+
+    /**
+     * Converts a photographed handwritten signature on white/gray paper into a clean
+     * transparent-background PNG bitmap (bright paper -> alpha=0, ink strokes kept crisp).
+     */
+    fun extractCleanSignatureFromPhoto(source: Bitmap): Bitmap {
+        val maxSide = 1200
+        val scale = min(maxSide.toFloat() / source.width, maxSide.toFloat() / source.height).coerceAtMost(1f)
+        val w = (source.width * scale).roundToInt().coerceAtLeast(16)
+        val h = (source.height * scale).roundToInt().coerceAtLeast(16)
+        val bmp = if (scale < 1f) Bitmap.createScaledBitmap(source, w, h, true) else source
+
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        if (bmp !== source) bmp.recycle()
+
+        normalizeIlluminationOnlyPixels(pixels, w, h)
+
+        var minX = w; var minY = h; var maxX = -1; var maxY = -1
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                val p = pixels[row + x]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val luma = (r * 299 + g * 587 + b * 114) / 1000
+                if (luma >= 188) {
+                    pixels[row + x] = Color.TRANSPARENT
+                } else {
+                    val alpha = if (luma <= 125) 255 else (((188 - luma) * 255) / 63).coerceIn(0, 255)
+                    pixels[row + x] = (alpha shl 24) or (r shl 16) or (g shl 8) or b
+                    if (alpha > 40) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                }
+            }
+        }
+
+        val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        full.setPixels(pixels, 0, w, 0, 0, w, h)
+        if (maxX <= minX || maxY <= minY) return full
+
+        // Tight crop around ink strokes with small padding
+        val pad = 12
+        val cx = (minX - pad).coerceAtLeast(0)
+        val cy = (minY - pad).coerceAtLeast(0)
+        val cw = (maxX + pad - cx + 1).coerceAtMost(w - cx)
+        val ch = (maxY + pad - cy + 1).coerceAtMost(h - cy)
+        val cropped = Bitmap.createBitmap(full, cx, cy, cw, ch)
+        if (cropped !== full) full.recycle()
+        return cropped
+    }
+
+    /**
+     * Normalizes local paper illumination ONLY (without heavy gamma darkening) so ink gaps stay open.
+     */
+    internal fun normalizeIlluminationOnlyPixels(pixels: IntArray, w: Int, h: Int) {
+        if (w < 16 || h < 16) return
+        val tile = max(10, min(w, h) / 40)
+        val gw = ((w + tile - 1) / tile).coerceAtLeast(2)
+        val gh = ((h + tile - 1) / tile).coerceAtLeast(2)
+        val bgR = FloatArray(gw * gh)
+        val bgG = FloatArray(gw * gh)
+        val bgB = FloatArray(gw * gh)
+        val rHist = IntArray(256)
+        val gHist = IntArray(256)
+        val bHist = IntArray(256)
+
+        for (ty in 0 until gh) {
+            val y0 = ty * tile
+            val y1 = min(h, y0 + tile)
+            for (tx in 0 until gw) {
+                val x0 = tx * tile
+                val x1 = min(w, x0 + tile)
+                rHist.fill(0); gHist.fill(0); bHist.fill(0)
+                var cnt = 0
+                var y = y0
+                while (y < y1) {
+                    val row = y * w
+                    var x = x0
+                    while (x < x1) {
+                        val p = pixels[row + x]
+                        rHist[(p shr 16) and 0xFF]++
+                        gHist[(p shr 8) and 0xFF]++
+                        bHist[p and 0xFF]++
+                        cnt++
+                        x += 2
+                    }
+                    y += 2
+                }
+                val target = (cnt * 0.90f).toInt().coerceAtLeast(1)
+                fun pct(hist: IntArray): Float {
+                    var acc = 0
+                    for (v in 0..255) { acc += hist[v]; if (acc >= target) return v.toFloat() }
+                    return 255f
+                }
+                val gi = ty * gw + tx
+                bgR[gi] = pct(rHist); bgG[gi] = pct(gHist); bgB[gi] = pct(bHist)
+            }
+        }
+
+        fun smooth(arr: FloatArray): FloatArray {
+            val out = FloatArray(arr.size)
+            for (y in 0 until gh) {
+                for (x in 0 until gw) {
+                    var s = 0f
+                    for (dy in -1..1) for (dx in -1..1) {
+                        s += arr[(y + dy).coerceIn(0, gh - 1) * gw + (x + dx).coerceIn(0, gw - 1)]
+                    }
+                    out[y * gw + x] = s / 9f
+                }
+            }
+            return out
+        }
+        val sR = smooth(smooth(bgR))
+        val sG = smooth(smooth(bgG))
+        val sB = smooth(smooth(bgB))
+
+        for (y in 0 until h) {
+            val fy = (y.toFloat() / tile) - 0.5f
+            val ty0 = fy.toInt().coerceIn(0, gh - 1)
+            val ty1 = (ty0 + 1).coerceIn(0, gh - 1)
+            val wy = (fy - ty0).coerceIn(0f, 1f)
+            val row = y * w
+            for (x in 0 until w) {
+                val fx = (x.toFloat() / tile) - 0.5f
+                val tx0 = fx.toInt().coerceIn(0, gw - 1)
+                val tx1 = (tx0 + 1).coerceIn(0, gw - 1)
+                val wx = (fx - tx0).coerceIn(0f, 1f)
+                val i00 = ty0 * gw + tx0; val i10 = ty0 * gw + tx1
+                val i01 = ty1 * gw + tx0; val i11 = ty1 * gw + tx1
+                fun bl(a: FloatArray): Float =
+                    (a[i00] + (a[i10] - a[i00]) * wx).let { top ->
+                        top + (a[i01] + (a[i11] - a[i01]) * wx - top) * wy
+                    }
+                val idx = row + x
+                val p = pixels[idx]
+                val nr = (((p shr 16) and 0xFF) * (250f / bl(sR).coerceAtLeast(48f))).roundToInt().coerceIn(0, 255)
+                val ng = (((p shr 8) and 0xFF) * (250f / bl(sG).coerceAtLeast(48f))).roundToInt().coerceIn(0, 255)
+                val nb = ((p and 0xFF) * (250f / bl(sB).coerceAtLeast(48f))).roundToInt().coerceIn(0, 255)
+                pixels[idx] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+    }
+
+    /**
      * CS Scanner-grade document enhancement pipeline:
-     * - Removes uneven shadows & yellow cast via local paper illumination normalization.
-     * - Sharpens text/strokes with a 3x3 unsharp mask.
-     * - Uses Bradley-Roth integral-image local adaptive threshold for crisp Black & White scans.
+     * - Magic Color / Grayscale / Sharp Eco: removes shadows via local illumination + clean white snap + unsharp.
+     * - Black & White: uses Illumination-Normalized Sauvola local variance thresholding so letters NEVER blot
+     *   or lose inner loops ('e','a','o', Vietnamese accents) while keeping blank margins spotless white.
      */
     fun applyFilter(
         source: Bitmap,
@@ -1467,15 +1726,9 @@ object ImageProcessor {
                 )
             }
             ScanFilter.BLACK_WHITE -> {
-                enhanceDocumentScanPixels(
-                    pixels = pixels,
-                    w = w,
-                    h = h,
-                    saturation = 0f,
-                    sharpenAmount = 0.85f,
-                    whiteSnap = 0.78f,
-                    inkBoost = 1.45f
-                )
+                // Normalize local paper shadow WITHOUT darkening ink gaps, then crisp Sauvola threshold
+                normalizeIlluminationOnlyPixels(pixels, w, h)
+                unsharpMaskPixels(pixels, w, h, amount = 0.45f)
                 applyAdaptiveBwPixels(pixels, w, h)
             }
             ScanFilter.GRAYSCALE -> {
@@ -1760,16 +2013,21 @@ object ImageProcessor {
     }
 
     /**
-     * Bradley-Roth integral-image local adaptive threshold with smooth anti-aliased edge ramp.
+     * True Integral-Image Sauvola local adaptive threshold:
+     * Uses BOTH local mean AND local standard deviation inside a tight ~20px window
+     * so small text & Vietnamese diacritics stay crisp with open inner loops ('e','a','o'),
+     * blank margins stay spotless 255 white, and solid dark headers never turn hollow.
      */
     internal fun applyAdaptiveBwPixels(pixels: IntArray, w: Int, h: Int) {
         if (w < 4 || h < 4) return
         val iw = w + 1
         val integral = LongArray(iw * (h + 1))
+        val integralSq = LongArray(iw * (h + 1))
         val luma = IntArray(w * h)
 
         for (y in 0 until h) {
             var rowSum = 0L
+            var rowSqSum = 0L
             val pRow = y * w
             val iRow = (y + 1) * iw
             val prevRow = y * iw
@@ -1778,11 +2036,15 @@ object ImageProcessor {
                 val l = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
                 luma[pRow + x] = l
                 rowSum += l
+                rowSqSum += l.toLong() * l.toLong()
                 integral[iRow + x + 1] = integral[prevRow + x + 1] + rowSum
+                integralSq[iRow + x + 1] = integralSq[prevRow + x + 1] + rowSqSum
             }
         }
 
-        val rad = max(12, min(w, h) / 48)
+        // Compact window (~14..24px radius) so individual character loops stay cleanly separated
+        val rad = max(7, min(w, h) / 96).coerceAtMost(24)
+        val kSauvola = 0.24f
         for (y in 0 until h) {
             val y1 = max(0, y - rad)
             val y2 = min(h - 1, y + rad)
@@ -1795,21 +2057,29 @@ object ImageProcessor {
                     integral[y1 * iw + (x2 + 1)] -
                     integral[(y2 + 1) * iw + x1] +
                     integral[y1 * iw + x1]
+                val sqSum = integralSq[(y2 + 1) * iw + (x2 + 1)] -
+                    integralSq[y1 * iw + (x2 + 1)] -
+                    integralSq[(y2 + 1) * iw + x1] +
+                    integralSq[y1 * iw + x1]
+
                 val localMean = sum / area
+                val variance = ((sqSum / area) - localMean * localMean).coerceAtLeast(0f)
+                val stdDev = kotlin.math.sqrt(variance)
                 val v = luma[pRow + x].toFloat()
 
-                // 1) Flat blank white margin guard (prevents pepper dust speckles on clean white regions)
-                // 2) Solid black ink floor (prevents hollow centers inside bold headings/stamps)
                 val out = when {
-                    localMean >= 232f && v >= 175f -> 255
-                    v <= 72f -> 10
+                    // Blank low-variance bright paper margin -> pure white (zero pepper noise)
+                    localMean >= 218f && stdDev < 18f && v >= 165f -> 255
+                    // Solid uniform dark banner/logo -> keep solid black (no hollow center)
+                    localMean < 78f && stdDev < 24f && v < 95f -> 10
                     else -> {
-                        val thresh = (localMean * 0.84f).coerceIn(58f, 205f)
+                        // Classic Sauvola threshold: preserves inner white holes inside 'e','a','o' & accents
+                        val sauvola = (localMean * (1f + kSauvola * (stdDev / 128f - 1f))).coerceIn(55f, 205f)
                         when {
-                            v >= thresh + 5f -> 255
-                            v <= thresh - 5f -> 10
+                            v >= sauvola + 7f -> 255
+                            v <= sauvola - 7f -> 10
                             else -> {
-                                val t = (v - (thresh - 5f)) / 10f
+                                val t = (v - (sauvola - 7f)) / 14f
                                 (10f + t * 245f).roundToInt().coerceIn(10, 255)
                             }
                         }

@@ -129,6 +129,10 @@ fun CropAndFilterScreen(
     var isProcessing by remember { mutableStateOf(true) }
     var statusBanner by remember { mutableStateOf("Đang tự nhận diện khung nội dung...") }
     var detectedDeskewDeg by remember { mutableFloatStateOf(0f) }
+    var aiTopBow by remember { mutableFloatStateOf(0f) }
+    var aiBottomBow by remember { mutableFloatStateOf(0f) }
+    var aiLeftBow by remember { mutableFloatStateOf(0f) }
+    var aiRightBow by remember { mutableFloatStateOf(0f) }
     var autoDetectedQuad by remember { mutableStateOf(false) }
     var userEditedQuad by remember { mutableStateOf(false) }
 
@@ -198,6 +202,10 @@ fun CropAndFilterScreen(
                     }
                     quad.corners.forEachIndexed { i, p -> corners[i] = p }
                     detectedDeskewDeg = quad.deskewAngleDeg
+                    aiTopBow = quad.topBow
+                    aiBottomBow = quad.bottomBow
+                    aiLeftBow = quad.leftBow
+                    aiRightBow = quad.rightBow
                     autoDetectedQuad = true
                     userEditedQuad = false
                     statusBanner = quad.note +
@@ -238,8 +246,16 @@ fun CropAndFilterScreen(
         scope.launch {
             isProcessing = true
             croppedBitmap = withContext(Dispatchers.IO) {
-                val warped = ImageProcessor.perspectiveCrop(bmp, corners.toList(), flattenCurve = true)
-                // Perspective crop + wave mesh already straightens tilted & curved pages;
+                val warped = ImageProcessor.perspectiveCropWithCurve(
+                    source = bmp,
+                    corners = corners.toList(),
+                    topBow = aiTopBow,
+                    bottomBow = aiBottomBow,
+                    leftBow = aiLeftBow,
+                    rightBow = aiRightBow,
+                    flattenWave = true
+                )
+                // Perspective crop + curve mesh already straightens tilted & curved pages;
                 // only run text-line deskew if frame was left near full-frame/axis-aligned.
                 val shouldDeskew = settings.autoDetectAndDeskew && !autoDetectedQuad && !userEditedQuad
                 val postAngle = if (shouldDeskew) ImageProcessor.estimateDeskewAngle(warped) else 0f
@@ -434,6 +450,10 @@ fun CropAndFilterScreen(
                                         }
                                         quad.corners.forEachIndexed { i, p -> corners[i] = p }
                                         detectedDeskewDeg = quad.deskewAngleDeg
+                                        aiTopBow = quad.topBow
+                                        aiBottomBow = quad.bottomBow
+                                        aiLeftBow = quad.leftBow
+                                        aiRightBow = quad.rightBow
                                         autoDetectedQuad = true
                                         userEditedQuad = false
                                         statusBanner = quad.note

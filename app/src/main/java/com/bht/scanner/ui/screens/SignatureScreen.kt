@@ -3,7 +3,11 @@ package com.bht.scanner.ui.screens
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Path as AndroidPath
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,7 +31,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
@@ -70,7 +75,10 @@ import androidx.compose.ui.unit.sp
 import com.bht.scanner.data.SignatureItem
 import com.bht.scanner.ui.components.LocalBitmapImage
 import com.bht.scanner.ui.theme.BhtTealPrimary
+import com.bht.scanner.util.ImageProcessor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class DrawStroke(
     val points: List<Offset>,
@@ -95,6 +103,30 @@ fun SignatureScreen(
     var sigName by remember { mutableStateOf("") }
     var canvasSize by remember { mutableStateOf(IntSize(800, 400)) }
 
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val cleaned = withContext(Dispatchers.IO) {
+                    val raw = ImageProcessor.decodeSampledBitmapFromUri(context, uri, 1600)
+                        ?: return@withContext null
+                    val cutout = ImageProcessor.extractCleanSignatureFromPhoto(raw)
+                    if (cutout !== raw) raw.recycle()
+                    cutout
+                }
+                if (cleaned != null) {
+                    onSaveSignature(sigName.ifBlank { "Ảnh chữ ký" }, cleaned)
+                    cleaned.recycle()
+                    sigName = ""
+                    Toast.makeText(context, "Đã tách nền trắng & lưu ảnh chữ ký!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Không thể đọc ảnh chữ ký", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -110,7 +142,7 @@ fun SignatureScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Quay lại")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại")
                 }
                 Text(
                     text = "Chữ ký số cá nhân",
@@ -236,16 +268,29 @@ fun SignatureScreen(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = { strokes.clear() },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(0.8f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Xóa bảng")
+                    Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Xóa", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        imagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.weight(1.2f),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Chèn ảnh chữ ký", fontSize = 12.sp)
                 }
                 Button(
                     onClick = {
@@ -283,12 +328,12 @@ fun SignatureScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BhtTealPrimary),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1.1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Lưu chữ ký", fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Lưu chữ ký", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 

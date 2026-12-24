@@ -30,6 +30,10 @@ object AiScanAssistant {
         val corners: List<PointF>,
         val rotationDeg: Int = 0,
         val deskewAngleDeg: Float = 0f,
+        val topBow: Float = 0f,
+        val bottomBow: Float = 0f,
+        val leftBow: Float = 0f,
+        val rightBow: Float = 0f,
         val note: String = "",
         val modelUsed: String = ""
     )
@@ -287,13 +291,13 @@ object AiScanAssistant {
         if (key.length < 10) return@withContext Result.failure(IllegalArgumentException("Chưa nhập API Key."))
         val imgB64 = encodeBitmapBase64(bitmap, 1280)
         val prompt = """
-            You are an exact document boundary detector.
-            Analyze this photo and find the exact 4 outer corners of the paper page, receipt, book page, or ID card to crop cleanly.
-            Return ONLY raw JSON (no markdown, no commentary) with:
-            - "corners": 4 points in order [top-left, top-right, bottom-right, bottom-left], normalized floats 0.0 to 1.0 (x=left..right, y=top..bottom).
-            - "rotationDeg": 0, 90, 180, or 270 degrees clockwise needed to make text upright.
-            - "deskewAngle": fine tilt angle (-15.0 to 15.0).
-            Example: {"corners":[[0.08,0.06],[0.92,0.07],[0.91,0.93],[0.09,0.92]],"rotationDeg":0,"deskewAngle":0.0}
+            You are a professional document scanner & page-dewarping analyzer.
+            Analyze this photo and return ONLY raw JSON (no markdown, no explanation) with:
+            - "corners": 4 outer corners [top-left, top-right, bottom-right, bottom-left], normalized 0.0 to 1.0.
+            - "rotationDeg": 0, 90, 180, or 270 clockwise degrees needed so text is upright.
+            - "deskewAngle": fine residual tilt (-15.0 to 15.0).
+            - "topBow", "bottomBow", "leftBow", "rightBow": normalized curvature (-0.10 to +0.10) of each edge's midpoint caused by paper curl / book spine bend (0.0 if flat; +topBow means top middle bows down; -topBow means top middle arches up; +leftBow means left middle bows right).
+            Example: {"corners":[[0.08,0.06],[0.92,0.07],[0.91,0.93],[0.09,0.92]],"rotationDeg":0,"deskewAngle":0.0,"topBow":-0.03,"bottomBow":-0.02,"leftBow":0.0,"rightBow":0.0}
         """.trimIndent()
 
         val candidates = resolveRankedModels(provider, key, model, autoSelectStrongest)
@@ -330,11 +334,24 @@ object AiScanAssistant {
                     }
                 }
                 val deskew = obj.optDouble("deskewAngle", 0.0).toFloat().coerceIn(-15f, 15f)
+                val topBow = obj.optDouble("topBow", 0.0).toFloat().coerceIn(-0.10f, 0.10f)
+                val bottomBow = obj.optDouble("bottomBow", 0.0).toFloat().coerceIn(-0.10f, 0.10f)
+                val leftBow = obj.optDouble("leftBow", 0.0).toFloat().coerceIn(-0.10f, 0.10f)
+                val rightBow = obj.optDouble("rightBow", 0.0).toFloat().coerceIn(-0.10f, 0.10f)
+                val hasCurve = kotlin.math.abs(topBow) >= 0.005f || kotlin.math.abs(bottomBow) >= 0.005f ||
+                    kotlin.math.abs(leftBow) >= 0.005f || kotlin.math.abs(rightBow) >= 0.005f
                 AiQuadResponse(
                     corners = pts,
                     rotationDeg = rot,
                     deskewAngleDeg = deskew,
-                    note = "AI ($candidate) đã căn khung chuẩn • Giữ nguyên 100% nội dung gốc",
+                    topBow = topBow,
+                    bottomBow = bottomBow,
+                    leftBow = leftBow,
+                    rightBow = rightBow,
+                    note = if (hasCurve)
+                        "AI ($candidate) đã căn góc & phân tích làm phẳng giấy cong • Giữ 100% nội dung gốc"
+                    else
+                        "AI ($candidate) đã căn khung chuẩn • Giữ nguyên 100% nội dung gốc",
                     modelUsed = candidate
                 )
             }

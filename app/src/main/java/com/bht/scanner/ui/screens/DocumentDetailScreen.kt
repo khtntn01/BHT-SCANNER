@@ -147,6 +147,44 @@ fun DocumentDetailScreen(
 
     val currentPage: ScannedPage? = document.pages.getOrNull(pagerState.currentPage)
 
+    val signaturePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        val page = document.pages.getOrNull(pagerState.currentPage)
+        if (uri != null && page != null) {
+            scope.launch {
+                isBusy = true
+                val newPath = withContext(Dispatchers.IO) {
+                    val pageBmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2800)
+                        ?: return@withContext null
+                    val rawSig = ImageProcessor.decodeSampledBitmapFromUri(context, uri, 1600)
+                        ?: run { pageBmp.recycle(); return@withContext null }
+                    val cleanSig = ImageProcessor.extractCleanSignatureFromPhoto(rawSig)
+                    if (cleanSig !== rawSig) rawSig.recycle()
+                    val merged = ImageProcessor.stampSignature(
+                        page = pageBmp,
+                        signature = cleanSig,
+                        centerXRatio = 0.72f,
+                        centerYRatio = 0.84f,
+                        widthRatio = 0.34f
+                    )
+                    val out = createOutputFile("signed")
+                    ImageProcessor.saveBitmapJpeg(merged, out, 95)
+                    pageBmp.recycle()
+                    cleanSig.recycle()
+                    merged.recycle()
+                    out.absolutePath
+                }
+                if (newPath != null) {
+                    onUpdatePage(page.copy(processedPath = newPath))
+                    refreshTick++
+                    Toast.makeText(context, "Đã tách nền & chèn ảnh chữ ký!", Toast.LENGTH_SHORT).show()
+                }
+                isBusy = false
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -660,14 +698,14 @@ fun DocumentDetailScreen(
         )
     }
 
-    // Watermark Dialog
+    // Watermark Dialog (Add + Remove Watermark)
     if (showWatermarkDialog && currentPage != null) {
-        var wmText by remember { mutableStateOf("BẢN SAO") }
+        var wmText by remember { mutableStateOf(currentPage.watermarkText.ifBlank { "BẢN SAO" }) }
         AlertDialog(
             onDismissRequest = { showWatermarkDialog = false },
-            title = { Text("Đóng dấu lên trang này") },
+            title = { Text("Dấu bản quyền (Watermark)") },
             text = {
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = wmText,
                         onValueChange = { wmText = it },
@@ -675,7 +713,6 @@ fun DocumentDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("BẢN SAO", "MẬT", "BHT SCANNER").forEach { preset ->
                             FilterChip(
@@ -684,6 +721,71 @@ fun DocumentDetailScreen(
                                 label = { Text(preset, fontSize = 11.sp) }
                             )
                         }
+                    }
+
+                    // Remove Watermark options
+                    if (currentPage.watermarkText.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                val page = currentPage
+                                showWatermarkDialog = false
+                                scope.launch {
+                                    isBusy = true
+                                    val newPath = withContext(Dispatchers.IO) {
+                                        val cleanOrig = ImageProcessor.decodeSampledBitmapFromFile(page.originalPath, 2800)
+                                            ?: return@withContext null
+                                        val reFiltered = ImageProcessor.applyFilter(
+                                            cleanOrig, page.filter, page.brightness, page.contrast
+                                        )
+                                        val out = createOutputFile("nowm")
+                                        ImageProcessor.saveBitmapJpeg(reFiltered, out, 95)
+                                        cleanOrig.recycle()
+                                        reFiltered.recycle()
+                                        out.absolutePath
+                                    }
+                                    if (newPath != null) {
+                                        onUpdatePage(page.copy(processedPath = newPath, watermarkText = ""))
+                                        refreshTick++
+                                        Toast.makeText(context, "Đã xóa dấu mờ đã thêm!", Toast.LENGTH_SHORT).show()
+                                    }
+                                    isBusy = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Xóa dấu mờ đã thêm", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val page = currentPage
+                            showWatermarkDialog = false
+                            scope.launch {
+                                isBusy = true
+                                val newPath = withContext(Dispatchers.IO) {
+                                    val bmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2800)
+                                        ?: return@withContext null
+                                    val cleaned = ImageProcessor.removeLightWatermark(bmp)
+                                    val out = createOutputFile("rmwm")
+                                    ImageProcessor.saveBitmapJpeg(cleaned, out, 95)
+                                    bmp.recycle()
+                                    cleaned.recycle()
+                                    out.absolutePath
+                                }
+                                if (newPath != null) {
+                                    onUpdatePage(page.copy(processedPath = newPath, watermarkText = ""))
+                                    refreshTick++
+                                    Toast.makeText(context, "Đã tẩy dấu mờ nhẹ trên ảnh!", Toast.LENGTH_SHORT).show()
+                                }
+                                isBusy = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Tẩy watermark mờ có sẵn trên ảnh", fontSize = 12.sp)
                     }
                 }
             },
@@ -694,11 +796,11 @@ fun DocumentDetailScreen(
                     scope.launch {
                         isBusy = true
                         val newPath = withContext(Dispatchers.IO) {
-                            val bmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2000)
+                            val bmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2800)
                                 ?: return@withContext null
                             val stamped = ImageProcessor.applyWatermark(bmp, wmText)
                             val out = createOutputFile("wm")
-                            ImageProcessor.saveBitmapJpeg(stamped, out, 90)
+                            ImageProcessor.saveBitmapJpeg(stamped, out, 95)
                             bmp.recycle()
                             stamped.recycle()
                             out.absolutePath
@@ -709,7 +811,7 @@ fun DocumentDetailScreen(
                         }
                         isBusy = false
                     }
-                }) { Text("Áp dụng") }
+                }) { Text("Đóng dấu") }
             },
             dismissButton = {
                 TextButton(onClick = { showWatermarkDialog = false }) { Text("Hủy") }
@@ -723,58 +825,73 @@ fun DocumentDetailScreen(
             onDismissRequest = { showSignaturePicker = false },
             title = { Text("Chèn chữ ký vào góc dưới phải") },
             text = {
-                if (signatures.isEmpty()) {
-                    Text("Bạn chưa có chữ ký nào. Hãy mở Bảng ký tên để tạo chữ ký mới.")
-                } else {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(signatures) { sig ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = Color.White,
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .size(width = 130.dp, height = 78.dp)
-                                    .clickable {
-                                        val page = currentPage
-                                        showSignaturePicker = false
-                                        scope.launch {
-                                            isBusy = true
-                                            val newPath = withContext(Dispatchers.IO) {
-                                                val pageBmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2000)
-                                                    ?: return@withContext null
-                                                val sigBmp = BitmapFactory.decodeFile(sig.filePath)
-                                                    ?: return@withContext null
-                                                val merged = ImageProcessor.stampSignature(
-                                                    page = pageBmp,
-                                                    signature = sigBmp,
-                                                    centerXRatio = 0.72f,
-                                                    centerYRatio = 0.84f,
-                                                    widthRatio = 0.34f
-                                                )
-                                                val out = createOutputFile("signed")
-                                                ImageProcessor.saveBitmapJpeg(merged, out, 90)
-                                                pageBmp.recycle()
-                                                sigBmp.recycle()
-                                                merged.recycle()
-                                                out.absolutePath
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (signatures.isEmpty()) {
+                        Text("Bạn chưa có chữ ký nào. Hãy vẽ chữ ký hoặc chọn ảnh chữ ký từ máy.")
+                    } else {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(signatures) { sig ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.White,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .size(width = 130.dp, height = 78.dp)
+                                        .clickable {
+                                            val page = currentPage
+                                            showSignaturePicker = false
+                                            scope.launch {
+                                                isBusy = true
+                                                val newPath = withContext(Dispatchers.IO) {
+                                                    val pageBmp = ImageProcessor.decodeSampledBitmapFromFile(page.processedPath, 2800)
+                                                        ?: return@withContext null
+                                                    val sigBmp = BitmapFactory.decodeFile(sig.filePath)
+                                                        ?: return@withContext null
+                                                    val merged = ImageProcessor.stampSignature(
+                                                        page = pageBmp,
+                                                        signature = sigBmp,
+                                                        centerXRatio = 0.72f,
+                                                        centerYRatio = 0.84f,
+                                                        widthRatio = 0.34f
+                                                    )
+                                                    val out = createOutputFile("signed")
+                                                    ImageProcessor.saveBitmapJpeg(merged, out, 95)
+                                                    pageBmp.recycle()
+                                                    sigBmp.recycle()
+                                                    merged.recycle()
+                                                    out.absolutePath
+                                                }
+                                                if (newPath != null) {
+                                                    onUpdatePage(page.copy(processedPath = newPath))
+                                                    refreshTick++
+                                                    Toast.makeText(context, "Đã chèn chữ ký!", Toast.LENGTH_SHORT).show()
+                                                }
+                                                isBusy = false
                                             }
-                                            if (newPath != null) {
-                                                onUpdatePage(page.copy(processedPath = newPath))
-                                                refreshTick++
-                                                Toast.makeText(context, "Đã chèn chữ ký!", Toast.LENGTH_SHORT).show()
-                                            }
-                                            isBusy = false
                                         }
-                                    }
-                            ) {
-                                LocalBitmapImage(
-                                    path = sig.filePath,
-                                    contentDescription = sig.name,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.padding(8.dp)
-                                )
+                                ) {
+                                    LocalBitmapImage(
+                                        path = sig.filePath,
+                                        contentDescription = sig.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
                             }
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showSignaturePicker = false
+                            signaturePhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Chèn ảnh chữ ký từ thư viện (tự tách nền)", fontSize = 12.sp)
                     }
                 }
             },
@@ -782,7 +899,7 @@ fun DocumentDetailScreen(
                 Button(onClick = {
                     showSignaturePicker = false
                     onOpenSignaturePad()
-                }) { Text("Tạo chữ ký mới") }
+                }) { Text("Vẽ chữ ký mới") }
             },
             dismissButton = {
                 TextButton(onClick = { showSignaturePicker = false }) { Text("Đóng") }
