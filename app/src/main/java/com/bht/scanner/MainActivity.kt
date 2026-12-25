@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,6 +18,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bht.scanner.data.Folder
 import com.bht.scanner.data.ScanDocument
 import com.bht.scanner.data.ScanFilter
@@ -28,11 +33,13 @@ import com.bht.scanner.ui.screens.CameraScannerScreen
 import com.bht.scanner.ui.screens.CropAndFilterScreen
 import com.bht.scanner.ui.screens.DocumentDetailScreen
 import com.bht.scanner.ui.screens.HomeScreen
+import com.bht.scanner.ui.screens.LicenseLockScreen
 import com.bht.scanner.ui.screens.QrScannerScreen
 import com.bht.scanner.ui.screens.SettingsScreen
 import com.bht.scanner.ui.screens.SignatureScreen
 import com.bht.scanner.ui.screens.TrashScreen
 import com.bht.scanner.ui.theme.BhtScannerTheme
+import com.bht.scanner.util.AndroidLicenseManager
 import com.bht.scanner.util.ImageProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,6 +81,26 @@ private fun BhtScannerApp(repo: ScannerRepository) {
     val qrHistory by repo.qrHistory.collectAsState()
     val settings by repo.settings.collectAsState()
 
+    var licenseStatus by remember {
+        mutableStateOf(AndroidLicenseManager.evaluateCurrentStatus(context))
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                licenseStatus = AndroidLicenseManager.evaluateCurrentStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        val remote = AndroidLicenseManager.syncWithAuthorServer(context)
+        licenseStatus = remote.status
+    }
+
     var isUnlocked by remember(settings.pinEnabled) {
         mutableStateOf(!settings.pinEnabled || settings.pinCode.length != 4)
     }
@@ -94,11 +121,19 @@ private fun BhtScannerApp(repo: ScannerRepository) {
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
     }
 
-    BackHandler(enabled = backStack.size > 1) {
+    BackHandler(enabled = licenseStatus.isAllowed && backStack.size > 1) {
         pop()
     }
 
     BhtScannerTheme(darkTheme = settings.darkMode) {
+        if (!licenseStatus.isAllowed) {
+            LicenseLockScreen(
+                status = licenseStatus,
+                onStatusUpdated = { licenseStatus = it }
+            )
+            return@BhtScannerTheme
+        }
+
         if (!isUnlocked) {
             PinLockScreen(
                 expectedPin = settings.pinCode,
@@ -114,6 +149,8 @@ private fun BhtScannerApp(repo: ScannerRepository) {
                     historyItems = scanHistory,
                     folders = folders,
                     settings = settings,
+                    licenseStatus = licenseStatus,
+                    onLicenseUpdated = { licenseStatus = it },
                     onUpdateSettings = repo::updateSettings,
                     onDeleteHistoryItem = repo::deleteHistoryItem,
                     onClearHistory = repo::clearScanHistory,
@@ -432,6 +469,8 @@ private fun BhtScannerApp(repo: ScannerRepository) {
             is AppScreen.Settings -> {
                 SettingsScreen(
                     settings = settings,
+                    licenseStatus = licenseStatus,
+                    onLicenseUpdated = { licenseStatus = it },
                     storageUsedBytes = repo.getStorageUsedBytes(),
                     cacheBytes = repo.getCacheSizeBytes(),
                     onBack = { pop() },

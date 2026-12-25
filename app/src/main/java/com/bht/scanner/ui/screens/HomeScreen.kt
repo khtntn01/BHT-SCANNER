@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -119,6 +120,8 @@ import com.bht.scanner.ui.theme.BhtCoffeeAmber
 import com.bht.scanner.ui.theme.BhtTealDark
 import com.bht.scanner.ui.theme.BhtTealDeep
 import com.bht.scanner.ui.theme.BhtTealPrimary
+import com.bht.scanner.util.LicenseAccessState
+import com.bht.scanner.util.LicenseStatus
 import com.bht.scanner.util.PdfAndShareUtils
 import kotlinx.coroutines.launch
 
@@ -128,6 +131,8 @@ fun HomeScreen(
     historyItems: List<ExportHistoryItem>,
     folders: List<Folder>,
     settings: AppSettings,
+    licenseStatus: LicenseStatus,
+    onLicenseUpdated: (LicenseStatus) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onDeleteHistoryItem: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -159,6 +164,7 @@ fun HomeScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isGridView by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
     var docToRename by remember { mutableStateOf<ScanDocument?>(null) }
     var docToMove by remember { mutableStateOf<ScanDocument?>(null) }
 
@@ -298,6 +304,22 @@ fun HomeScreen(
                     onClick = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
+                    },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            if (licenseStatus.isLifetime) "Bản quyền (Vĩnh viễn)"
+                            else if (licenseStatus.state == LicenseAccessState.TRIAL_ACTIVE) "Dùng thử: còn ${licenseStatus.remainingDays} ngày"
+                            else "Bản quyền: còn ${licenseStatus.remainingDays} ngày"
+                        )
+                    },
+                    icon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BhtTealPrimary) },
+                    selected = false,
+                    onClick = {
+                        scope.launch { drawerState.close() }
+                        showLicenseDialog = true
                     },
                     modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                 )
@@ -483,6 +505,36 @@ fun HomeScreen(
                 when (selectedTab) {
                     0 -> {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            if (licenseStatus.state == LicenseAccessState.TRIAL_ACTIVE || (!licenseStatus.isLifetime && licenseStatus.remainingDays <= 5)) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (licenseStatus.remainingDays <= 2) Color(0xFFFFECB3) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                                        .clickable { showLicenseDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.VerifiedUser,
+                                            contentDescription = null,
+                                            tint = BhtTealPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${licenseStatus.statusTitle}: còn ${licenseStatus.remainingDays} ngày (${licenseStatus.expiryDisplayText}) • Nhấn để nhập Key",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF004D40)
+                                        )
+                                    }
+                                }
+                            }
+
                             // Search Bar
                             OutlinedTextField(
                                 value = searchQuery,
@@ -652,6 +704,8 @@ fun HomeScreen(
                         activeDocuments = activeDocs,
                         trashedCount = trashedCount,
                         settings = settings,
+                        licenseStatus = licenseStatus,
+                        onLicenseUpdated = onLicenseUpdated,
                         onUpdateSettings = onUpdateSettings,
                         onScanDocument = onScanDocument,
                         onScanIdCard = onScanIdCard,
@@ -675,6 +729,14 @@ fun HomeScreen(
     }
 
     // Create Folder Dialog
+    if (showLicenseDialog) {
+        LicenseActivationDialog(
+            status = licenseStatus,
+            onDismiss = { showLicenseDialog = false },
+            onStatusUpdated = onLicenseUpdated
+        )
+    }
+
     if (showCreateFolderDialog) {
         var name by remember { mutableStateOf("") }
         AlertDialog(

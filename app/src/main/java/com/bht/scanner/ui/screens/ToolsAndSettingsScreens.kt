@@ -93,6 +93,8 @@ import com.bht.scanner.ui.components.formatDateShort
 import com.bht.scanner.ui.theme.BhtCoffeeAmber
 import com.bht.scanner.ui.theme.BhtTealPrimary
 import com.bht.scanner.util.AiScanAssistant
+import com.bht.scanner.util.LicenseAccessState
+import com.bht.scanner.util.LicenseStatus
 import com.bht.scanner.util.PdfAndShareUtils
 import kotlinx.coroutines.launch
 
@@ -101,6 +103,8 @@ fun ToolsScreen(
     activeDocuments: List<ScanDocument>,
     trashedCount: Int,
     settings: AppSettings,
+    licenseStatus: LicenseStatus,
+    onLicenseUpdated: (LicenseStatus) -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
     onScanDocument: () -> Unit,
     onScanIdCard: () -> Unit,
@@ -114,6 +118,7 @@ fun ToolsScreen(
     val scope = rememberCoroutineScope()
     var showMergeDialog by remember { mutableStateOf(false) }
     var showAiKeyDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -132,6 +137,18 @@ fun ToolsScreen(
             text = "Đầy đủ tiện ích như CS Scanner và các công cụ mở rộng hữu ích.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        // Prominent License & Trial Card
+        ToolCard(
+            icon = Icons.Default.VerifiedUser,
+            iconColor = BhtTealPrimary,
+            title = if (licenseStatus.isLifetime) "Bản quyền: Vĩnh viễn"
+            else if (licenseStatus.state == LicenseAccessState.LICENSE_ACTIVE) "Bản quyền còn ${licenseStatus.remainingDays} ngày"
+            else "Dùng thử: còn ${licenseStatus.remainingDays} ngày",
+            subtitle = "Mã máy: ${licenseStatus.deviceCode} • Nhấn để nhập Key mới hoặc gia hạn",
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            onClick = { showLicenseDialog = true }
         )
 
         // Prominent AI API Key configuration card (user enters their OWN key)
@@ -218,6 +235,14 @@ fun ToolsScreen(
         )
 
         Spacer(Modifier.height(80.dp))
+    }
+
+    if (showLicenseDialog) {
+        LicenseActivationDialog(
+            status = licenseStatus,
+            onDismiss = { showLicenseDialog = false },
+            onStatusUpdated = onLicenseUpdated
+        )
     }
 
     if (showAiKeyDialog) {
@@ -718,6 +743,8 @@ fun TrashScreen(
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    licenseStatus: LicenseStatus,
+    onLicenseUpdated: (LicenseStatus) -> Unit,
     storageUsedBytes: Long,
     cacheBytes: Long,
     onBack: () -> Unit,
@@ -728,6 +755,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     var showPinDialog by remember { mutableStateOf(false) }
     var showFilterDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -761,6 +789,31 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showLicenseDialog = true }
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = BhtTealPrimary)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(licenseStatus.statusTitle, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${licenseStatus.statusDetail}\nMã máy: ${licenseStatus.deviceCode}",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Text("Gia hạn", color = BhtTealPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+
             SettingSwitchItem(
                 icon = Icons.Default.DarkMode,
                 title = "Giao diện tối (Dark Mode)",
@@ -893,6 +946,14 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showPinDialog = false }) { Text("Hủy") }
             }
+        )
+    }
+
+    if (showLicenseDialog) {
+        LicenseActivationDialog(
+            status = licenseStatus,
+            onDismiss = { showLicenseDialog = false },
+            onStatusUpdated = onLicenseUpdated
         )
     }
 

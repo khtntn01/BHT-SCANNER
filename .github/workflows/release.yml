@@ -64,10 +64,9 @@ jobs:
           name: BHT SCANNER v${{ env.VERSION_NAME }}
           body: |
             ### BHT SCANNER v${{ env.VERSION_NAME }}
-            - Nâng cấp chất lượng bộ lọc màu bảo toàn màu sắc bút nhớ dòng, con dấu đỏ & chữ ký xanh (chroma-aware + vibrance) với nền giấy trắng tinh.
-            - Mở rộng lên 12 hiệu ứng lọc kèm ảnh xem trước thu nhỏ trực tiếp: Sáng rõ HD, Màu rực rỡ, Dịu mắt, Bảng trắng, Trắng đen, B&W Đậm nét, Thang xám HD, Tiết kiệm mực, Giấy cổ ấm, Đảo màu & Tùy chỉnh.
-            - Chế độ Tùy chỉnh mới gồm 5 thanh trượt tác động mạnh theo thời gian thực (Độ sáng Gamma/Exposure, Tương phản S-curve, Độ đậm màu, Độ sắc nét, Nhiệt màu) + nút So sánh ảnh gốc & Đặt lại.
-            - Tự động tải & cài đặt cập nhật APK trong app (có kiểm tra chữ ký chống xung đột gói) + các tính năng AI giữ nguyên 100% nội dung gốc.
+            - Hệ thống quản lý bản quyền ECDSA P-256 & dùng thử 7 ngày gắn mã thiết bị cố định: tự động khóa ứng dụng khi hết hạn dùng thử/hết hạn Key, chống gian lận chỉnh lùi đồng hồ và ngăn cấp lại dùng thử khi gỡ cài đặt lại.
+            - Màn hình khóa hỗ trợ sao chép Mã thiết bị, nhập Key bản quyền mới, kiểm tra gia hạn từ tác giả (`licenses.json`) và thông tin liên hệ/VietQR gia hạn.
+            - Gồm đầy đủ bộ lọc màu chất lượng cao 12 hiệu ứng + chế độ Tùy chỉnh 5 thanh trượt thời gian thực từ v1.2.6.
           files: |
             BHT-SCANNER-v${{ env.VERSION_NAME }}.apk
             version.json

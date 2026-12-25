@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "1.2.6",
-  "notes": "Nâng cấp vượt trội chất lượng bộ lọc màu (bảo toàn bút dạ quang, con dấu đỏ, mực xanh trong khi làm trắng sạch nền giấy); bổ sung lên tới 12 hiệu ứng lọc chuyên nghiệp kèm ảnh xem trước thu nhỏ (Màu rực rỡ, Dịu mắt, Bảng trắng, B&W Đậm nét, Giấy cổ ấm, Tùy chỉnh...); chế độ Tùy chỉnh mới với 5 thanh trượt tác động mạnh & phản hồi tức thì + nút So sánh ảnh gốc.",
-  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.6.apk"
+  "versionCode": 10,
+  "versionName": "1.2.7",
+  "notes": "Bổ sung hệ thống quản lý bản quyền ECDSA & dùng thử 7 ngày gắn mã thiết bị cố định: hết hạn dùng thử hoặc hết hạn Key sẽ khóa toàn bộ phần mềm, gỡ cài đặt lại không cấp lại ngày dùng thử; hỗ trợ nhập Key mới hoặc kiểm tra gia hạn trực tuyến từ tác giả.",
+  "downloadUrl": "https://github.com/khtntn01/BHT-SCANNER/releases/latest/download/BHT-SCANNER-v1.2.7.apk"
 }

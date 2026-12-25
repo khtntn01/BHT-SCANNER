@@ -707,9 +707,9 @@ fun BuyMeCoffeeScreen(
             title = { Text("Có gì mới trong v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "• Nâng cấp chất lượng bộ lọc màu (bảo toàn bút dạ quang, con dấu đỏ, chữ ký) và mở rộng 12 hiệu ứng lọc có ảnh xem trước thu nhỏ trực tiếp.\n" +
-                        "• Chế độ Tùy chỉnh mới với 5 thanh trượt tác động rõ rệt theo thời gian thực (Độ sáng Gamma, Tương phản S-curve, Đậm màu, Sắc nét, Nhiệt màu) + nút So sánh gốc.\n" +
-                        "• Tự động tải & cài đặt cập nhật APK trong app, Xóa Watermark, Chèn ảnh chữ ký tách nền và AI làm phẳng trang cong giữ nguyên 100% nội dung gốc."
+                    "• Hệ thống bản quyền chữ ký số ECDSA & dùng thử 7 ngày theo Mã thiết bị cố định: tự khóa khi hết hạn Key hoặc hết dùng thử (gỡ cài lại không reset dùng thử).\n" +
+                        "• Hỗ trợ nhập Key gia hạn, kiểm tra gia hạn trực tiếp từ tác giả và xem trạng thái bản quyền ngay trong Cài đặt & Công cụ.\n" +
+                        "• Kết hợp trọn vẹn 12 bộ lọc màu HD & 5 thanh trượt Tùy chỉnh thời gian thực từ v1.2.6."
                 )
             },
             confirmButton = {

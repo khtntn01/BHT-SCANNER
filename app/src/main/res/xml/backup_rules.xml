@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="sharedpref" path="bht_license_prefs.xml" />
+    <include domain="sharedpref" path="bht_scanner_prefs.xml" />
+    <include domain="file" path="bht_trial_guard.dat" />
+</full-backup-content>

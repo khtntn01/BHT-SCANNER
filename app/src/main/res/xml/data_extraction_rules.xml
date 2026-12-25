@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="bht_license_prefs.xml" />
+        <include domain="sharedpref" path="bht_scanner_prefs.xml" />
+        <include domain="file" path="bht_trial_guard.dat" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="bht_license_prefs.xml" />
+        <include domain="sharedpref" path="bht_scanner_prefs.xml" />
+        <include domain="file" path="bht_trial_guard.dat" />
+    </device-transfer>
+</data-extraction-rules>

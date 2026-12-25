@@ -33,8 +33,8 @@ android {
         applicationId = "com.bht.scanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.2.6"
+        versionCode = 10
+        versionName = "1.2.7"
 
         vectorDrawables {
             useSupportLibrary = true

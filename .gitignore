@@ -13,3 +13,6 @@
 *.jks
 *.keystore
 /keystore.properties
+*license-private*
+*.pem
+*.pkcs8
